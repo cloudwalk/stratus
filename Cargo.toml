@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/stratus_macros",
+    "crates/stratus_macros/impl",
     "crates/stratus_metrics",
     "crates/stratus_metrics/macros",
 ]

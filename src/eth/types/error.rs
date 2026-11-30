@@ -16,11 +16,6 @@ use crate::eth::rpc::RpcError;
 use crate::eth::storage::StorageError;
 use crate::ext::to_json_value;
 
-pub trait ErrorCode {
-    fn error_code(&self) -> i32;
-    fn str_repr_from_err_code(code: i32) -> Option<&'static str>;
-}
-
 #[derive(Debug, thiserror::Error, strum::EnumProperty, strum::IntoStaticStr, ErrorCode)]
 #[major_error_code = 6000]
 pub enum UnexpectedError {
