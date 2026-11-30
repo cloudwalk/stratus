@@ -121,16 +121,65 @@ fn derive_registration_kind_impl(input: DeriveInput) -> proc_macro2::TokenStream
     };
 
     let tags = variant_tags(data_enum, "kind");
+    let kind_type = shared_kind_type(&tags);
     let match_arms = tag_match_arms(name, &tags);
 
     quote! {
         impl ::stratus_macros::HasRegistrationKind for #name {
-            fn registration_kind(&self) -> ::stratus_macros::RegistrationKind {
+            type Kind = #kind_type;
+
+            fn registration_kind(&self) -> Self::Kind {
                 match self {
                     #match_arms
                 }
             }
         }
+    }
+}
+
+/// Type carried by the `#[kind(...)]` tags: the path prefix shared by every tag value, so a tag
+/// like `RegistrationKind::Sync(handler)` carries the type `RegistrationKind`.
+fn shared_kind_type(tags: &[VariantTag<'_>]) -> proc_macro2::TokenStream {
+    let mut kind_paths = tags.iter().map(|tag| tag_value_type_path(&tag.value));
+    let Some(first) = kind_paths.next() else {
+        panic!("RegistrationKind derive requires at least one variant");
+    };
+    let first_kind = quote! { #first }.to_string();
+
+    for kind_path in kind_paths {
+        let kind = quote! { #kind_path }.to_string();
+        if kind != first_kind {
+            panic!("#[kind(...)] tag values must share the same type path, found `{first_kind}` and `{kind}`");
+        }
+    }
+
+    first_kind.parse().unwrap()
+}
+
+/// Path prefix of a `#[kind(...)]` tag value: the tag path minus its last segment, so
+/// `RegistrationKind::Sync(handler)` yields `RegistrationKind`.
+fn tag_value_type_path(expr: &Expr) -> syn::Path {
+    let path = match expr {
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Path(expr_path) => &expr_path.path,
+            _ => panic!("#[kind(...)] tag value must be a kind path or constructor call"),
+        },
+        Expr::Path(expr_path) => &expr_path.path,
+        _ => panic!("#[kind(...)] tag value must be a kind path or constructor call"),
+    };
+
+    let mut segments = path.segments.clone();
+    let last_ident = match segments.pop() {
+        Some(pair) => pair.into_value().ident.clone(),
+        None => panic!("a path always has at least one segment"),
+    };
+    match segments.pop() {
+        Some(pair) => segments.push_value(pair.into_value()),
+        None => panic!("#[kind(...)] tag value `{last_ident}` must carry a type path prefix"),
+    }
+    syn::Path {
+        leading_colon: path.leading_colon,
+        segments,
     }
 }
 
@@ -213,7 +262,7 @@ mod tests {
         let input = quote! {
             #[derive(RegistrationKind)]
             pub enum TestMethod {
-                #[kind(RegistrationKind::Sync)]
+                #[kind(RegistrationKind::sync_handler(first_handler))]
                 First,
                 #[cfg(feature = "dev")]
                 #[kind(RegistrationKind::Blocking)]
@@ -225,9 +274,11 @@ mod tests {
         let out = derive_registration_kind_impl(input);
         let expected = quote! {
             impl ::stratus_macros::HasRegistrationKind for TestMethod {
-                fn registration_kind(&self) -> ::stratus_macros::RegistrationKind {
+                type Kind = RegistrationKind;
+
+                fn registration_kind(&self) -> Self::Kind {
                     match self {
-                        TestMethod::First => RegistrationKind::Sync,
+                        TestMethod::First => RegistrationKind::sync_handler(first_handler),
                         #[cfg(feature = "dev")]
                         TestMethod::Second => RegistrationKind::Blocking
                     }
@@ -235,5 +286,35 @@ mod tests {
             }
         };
         assert_eq!(out.to_string(), expected.to_string());
+    }
+
+    #[test]
+    #[should_panic(expected = "must share the same type path")]
+    fn test_registration_kind_mixed_type_paths() {
+        let input = quote! {
+            #[derive(RegistrationKind)]
+            pub enum TestMethod {
+                #[kind(RegistrationKind::sync_handler(first_handler))]
+                First,
+                #[kind(OtherKind::Async(second_handler))]
+                Second,
+            }
+        };
+        let input = syn::parse2(input).unwrap();
+        let _out = derive_registration_kind_impl(input);
+    }
+
+    #[test]
+    #[should_panic(expected = "must carry a type path prefix")]
+    fn test_registration_kind_missing_type_prefix() {
+        let input = quote! {
+            #[derive(RegistrationKind)]
+            pub enum TestMethod {
+                #[kind(Sync(first_handler))]
+                First,
+            }
+        };
+        let input = syn::parse2(input).unwrap();
+        let _out = derive_registration_kind_impl(input);
     }
 }
