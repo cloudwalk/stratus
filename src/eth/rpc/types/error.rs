@@ -1,7 +1,6 @@
 use stratus_macros::ErrorCode;
 
 use crate::eth::rpc::BlockFilter;
-use crate::eth::types::ErrorCode;
 
 /// Errors that can occur while decoding a raw transaction.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
