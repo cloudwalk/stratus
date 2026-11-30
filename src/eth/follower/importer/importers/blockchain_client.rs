@@ -188,7 +188,7 @@ impl BlockchainClient {
     pub async fn fetch_listening(&self) -> anyhow::Result<()> {
         tracing::debug!("fetching listening status");
 
-        let result = self.http.request::<bool, _>(RpcMethod::NetListening.as_str(), [(); 0]).await;
+        let result = self.http.request::<bool, _>(&RpcMethod::NetListening, [(); 0]).await;
         match result {
             Ok(_) => Ok(()),
             Err(e) => log_and_err!(reason = e, "failed to fetch listening status"),
@@ -199,7 +199,7 @@ impl BlockchainClient {
     pub async fn fetch_block_number(&self) -> anyhow::Result<BlockNumber> {
         tracing::debug!("fetching block number");
 
-        let result = self.http.request::<BlockNumber, _>(RpcMethod::EthBlockNumber.as_str(), [(); 0]).await;
+        let result = self.http.request::<BlockNumber, _>(&RpcMethod::EthBlockNumber, [(); 0]).await;
 
         match result {
             Ok(number) => Ok(number),
@@ -241,7 +241,7 @@ impl BlockchainClient {
 
         // first request from offset zero
         let params = [number.clone(), pagination::request_params(0, format)];
-        let result = self.http.request::<Option<Box<RawValue>>, _>(method.as_str(), params).await;
+        let result = self.http.request::<Option<Box<RawValue>>, _>(&method, params).await;
         let raw = match result {
             Ok(Some(raw)) => raw,
             Ok(None) => return Ok(None), // block not available yet
@@ -278,7 +278,7 @@ impl BlockchainClient {
 
             // next chunk from the current offset
             let params = [number.clone(), pagination::request_params(reassembler.next_offset(), format)];
-            let result = self.http.request::<Box<RawValue>, _>(method.as_str(), params).await;
+            let result = self.http.request::<Box<RawValue>, _>(&method, params).await;
             let raw = match result {
                 Ok(raw) => raw,
                 Err(e) => return log_and_err!(reason = e, "failed to fetch importer data chunk"),
@@ -325,7 +325,7 @@ impl BlockchainClient {
         let number = to_json_value(block_number);
         let result = self
             .http
-            .request::<Option<ExternalBlock>, _>(RpcMethod::EthGetBlockByNumber.as_str(), [number, JsonValue::Bool(true)])
+            .request::<Option<ExternalBlock>, _>(&RpcMethod::EthGetBlockByNumber, [number, JsonValue::Bool(true)])
             .await;
 
         match result {
@@ -341,7 +341,7 @@ impl BlockchainClient {
         let hash = to_json_value(tx_hash);
         let result = self
             .http
-            .request::<Option<AlloyTransaction>, _>(RpcMethod::EthGetTransactionByHash.as_str(), [hash])
+            .request::<Option<AlloyTransaction>, _>(&RpcMethod::EthGetTransactionByHash, [hash])
             .await;
 
         match result {
@@ -357,7 +357,7 @@ impl BlockchainClient {
         let hash = to_json_value(tx_hash);
         let result = self
             .http
-            .request::<Option<ExternalReceipt>, _>(RpcMethod::EthGetTransactionReceipt.as_str(), [hash])
+            .request::<Option<ExternalReceipt>, _>(&RpcMethod::EthGetTransactionReceipt, [hash])
             .await;
 
         match result {
@@ -372,7 +372,7 @@ impl BlockchainClient {
 
         let address = to_json_value(address);
         let number = to_json_value(block_number);
-        let result = self.http.request::<Wei, _>(RpcMethod::EthGetBalance.as_str(), [address, number]).await;
+        let result = self.http.request::<Wei, _>(&RpcMethod::EthGetBalance, [address, number]).await;
 
         match result {
             Ok(receipt) => Ok(receipt),
@@ -391,7 +391,7 @@ impl BlockchainClient {
     pub async fn send_raw_transaction_to_leader(&self, tx: AlloyBytes, access_list: Option<AccessListOutput>) -> Result<Hash, StratusError> {
         let tx = to_json_value(tx);
         let access_list = to_json_value(access_list);
-        let result = self.http.request::<Hash, _>(RpcMethod::EthSendRawTransaction.as_str(), [tx, access_list]).await;
+        let result = self.http.request::<Hash, _>(&RpcMethod::EthSendRawTransaction, [tx, access_list]).await;
 
         match result {
             Ok(hash) => Ok(hash),
@@ -409,7 +409,7 @@ impl BlockchainClient {
         let access_list = to_json_value(access_list);
         let result = self
             .http
-            .request::<AlloyReceipt, _>(RpcMethod::StratusSendRawTransactionAndGetReceipt.as_str(), [tx, access_list])
+            .request::<AlloyReceipt, _>(&RpcMethod::StratusSendRawTransactionAndGetReceipt, [tx, access_list])
             .await;
 
         match result {
@@ -438,11 +438,7 @@ impl BlockchainClient {
 
             let ws_read = self.require_ws().await?;
             let result = ws_read
-                .subscribe::<ExternalBlock, _>(
-                    RpcMethod::EthSubscribe.as_str(),
-                    [JsonValue::String("newHeads".to_owned())],
-                    RpcMethod::EthUnsubscribe.as_str(),
-                )
+                .subscribe::<ExternalBlock, _>(&RpcMethod::EthSubscribe, [JsonValue::String("newHeads".to_owned())], &RpcMethod::EthUnsubscribe)
                 .await;
 
             match result {
