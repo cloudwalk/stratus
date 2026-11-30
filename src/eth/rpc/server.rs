@@ -391,6 +391,29 @@ where
     })
 }
 
+/// Exposes [stratus_get_block_and_receipts] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn stratus_get_block_and_receipts_dispatch(
+    params: Params<'static>,
+    ctx: Arc<RpcContext>,
+    ext: Extensions,
+) -> Result<Box<RawValue>, StratusError> {
+    dispatch_exporter_method(stratus_get_block_and_receipts, params, ctx, ext).await
+}
+
+/// Exposes [stratus_get_block_with_changes] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn stratus_get_block_with_changes_dispatch(
+    params: Params<'static>,
+    ctx: Arc<RpcContext>,
+    ext: Extensions,
+) -> Result<Box<RawValue>, StratusError> {
+    dispatch_exporter_method(stratus_get_block_with_changes, params, ctx, ext).await
+}
+
+/// Exposes [eth_block_number] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn eth_block_number_dispatch(params: Params<'static>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+    dispatch_exporter_method(eth_block_number, params, ctx, ext).await
+}
+
 // -----------------------------------------------------------------------------
 // Debug
 // -----------------------------------------------------------------------------
@@ -2023,7 +2046,8 @@ mod tests {
     #[tokio::test]
     async fn register_methods_matches_enum() {
         use stratus_macros::HasRegistrationKind;
-        use stratus_macros::RegistrationKind;
+
+        use crate::eth::rpc::rpc_method::RegistrationKind;
 
         let module = RpcModule::new(test_rpc_context());
         let module = register_methods(module).expect("register methods");
@@ -2047,7 +2071,8 @@ mod tests {
     async fn registration_kind_matches_module_flavor() {
         use jsonrpsee::MethodCallback;
         use stratus_macros::HasRegistrationKind;
-        use stratus_macros::RegistrationKind;
+
+        use crate::eth::rpc::rpc_method::RegistrationKind;
 
         let module = register_methods(RpcModule::new(test_rpc_context())).expect("register methods");
         let methods: jsonrpsee::Methods = module.into();
@@ -2055,8 +2080,8 @@ mod tests {
         for method in RpcMethod::iter() {
             match (method.registration_kind(), methods.method(method.as_str())) {
                 (RegistrationKind::Middleware, None) => {}
-                (RegistrationKind::Sync, Some(MethodCallback::Sync(_))) => {}
-                (RegistrationKind::Async | RegistrationKind::Blocking, Some(MethodCallback::Async(_))) => {}
+                (RegistrationKind::Sync(_), Some(MethodCallback::Sync(_))) => {}
+                (RegistrationKind::Async(_) | RegistrationKind::Blocking(_), Some(MethodCallback::Async(_))) => {}
                 (RegistrationKind::Subscription, Some(MethodCallback::Subscription(_)) | Some(MethodCallback::Unsubscription(_))) => {}
                 (kind, _) => panic!("flavor mismatch for {}: {kind:?}", method),
             }

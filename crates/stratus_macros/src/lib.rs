@@ -1,25 +1,15 @@
 //! Traits, types, and re-exported proc macros for Stratus enum metadata.
 
-/// How a JSON-RPC method is registered on the jsonrpsee `RpcModule`, declared per variant by the
-/// `#[kind(...)]` attribute of the `RegistrationKind` derive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegistrationKind {
-    /// Registered with `RpcModule::register_method`; runs inline on the async runtime.
-    Sync,
-    /// Registered with `RpcModule::register_async_method`.
-    Async,
-    /// Registered with `RpcModule::register_blocking_method`; runs on the blocking pool.
-    Blocking,
-    /// Intercepted by the RPC middleware and dispatched to the dedicated blocking pool.
-    Middleware,
-    /// Registered with `RpcModule::reegister_subscription`
-    Subscription,
-}
-
-/// Maps each variant of an RPC method enum to its [`RegistrationKind`], implemented by the
-/// `RegistrationKind` derive from the `#[kind(...)]` attributes.
+/// Maps each variant of a tagged enum to the value of its `#[kind(...)]` attribute, implemented
+/// by the `RegistrationKind` derive.
+///
+/// The `Kind` associated type is the path prefix shared by every tag value, so a tag like
+/// `RegistrationKind::Sync(handler)` declares `Kind = RegistrationKind` while leaving the kind
+/// type itself to the consumer.
 pub trait HasRegistrationKind {
-    fn registration_kind(&self) -> RegistrationKind;
+    type Kind;
+
+    fn registration_kind(&self) -> Self::Kind;
 }
 
 /// Numeric JSON-RPC error codes, implemented by the `ErrorCode` derive from the `#[error_code]`
