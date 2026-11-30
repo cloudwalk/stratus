@@ -18,6 +18,8 @@ use jsonrpsee::types::Id;
 use jsonrpsee::types::Params;
 use jsonrpsee::types::error::INTERNAL_ERROR_CODE;
 use pin_project::pin_project;
+#[cfg(feature = "metrics")]
+use stratus_macros::ErrorCode;
 use stratus_metrics as metrics;
 use strum::Display;
 use tracing::Level;
@@ -40,8 +42,6 @@ use crate::eth::rpc::parser::RpcExtensionsExt;
 use crate::eth::rpc::server::eth_send_raw_transaction;
 use crate::eth::types::Address;
 use crate::eth::types::CallInput;
-#[cfg(feature = "metrics")]
-use crate::eth::types::ErrorCode;
 use crate::eth::types::Hash;
 use crate::eth::types::Nonce;
 use crate::eth::types::StratusError;
