@@ -2058,7 +2058,7 @@ mod tests {
                 (RegistrationKind::Sync, Some(MethodCallback::Sync(_))) => {}
                 (RegistrationKind::Async | RegistrationKind::Blocking, Some(MethodCallback::Async(_))) => {}
                 (RegistrationKind::Subscription, Some(MethodCallback::Subscription(_)) | Some(MethodCallback::Unsubscription(_))) => {}
-                (kind, _) => panic!("flavor mismatch for {}: {kind:?}", method.as_str()),
+                (kind, _) => panic!("flavor mismatch for {}: {kind:?}", method),
             }
         }
     }
