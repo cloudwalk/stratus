@@ -4,6 +4,8 @@
 //! registering a handler can never drift apart: both are driven by this enum and guarded by the
 //! `register_methods_matches_enum` test in `server.rs`.
 
+use std::ops::Deref;
+
 use strum::EnumIter;
 use strum::EnumString;
 use strum::IntoStaticStr;
@@ -207,6 +209,16 @@ impl RpcMethod {
     /// flag, so they never reach module registration.
     pub const fn is_module_registered(self) -> bool {
         !matches!(self, Self::EthSendRawTransaction | Self::StratusSendRawTransactionAndGetReceipt)
+    }
+}
+
+/// Coerces `&RpcMethod` into `&str` carrying the wire name, so callers pass the enum where a
+/// `&str` is expected. Bounds demanding `&'static str` or `Into<String>` still need `as_str()`.
+impl Deref for RpcMethod {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
     }
 }
 
