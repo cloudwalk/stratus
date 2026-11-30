@@ -223,7 +223,7 @@ impl BlockchainClient {
         };
         let value = match serde_json::from_str::<T>(full.get()) {
             Ok(value) => value,
-            Err(e) => return Err(e).with_context(|| format!("failed to deserialize importer data from {}", method.as_str())),
+            Err(e) => return Err(e).with_context(|| format!("failed to deserialize importer data from {method}")),
         };
         Ok(Some(value))
     }
@@ -235,7 +235,7 @@ impl BlockchainClient {
         block_number: BlockNumber,
         format: Option<ResponseFormat>,
     ) -> anyhow::Result<Option<Box<RawValue>>> {
-        tracing::debug!(%block_number, method = method.as_str(), "fetching importer data");
+        tracing::debug!(%block_number, method = %method, "fetching importer data");
 
         let number = to_json_value(block_number);
 
@@ -259,7 +259,7 @@ impl BlockchainClient {
             tracing::error!(
                 total = first_envelope.total,
                 cap = pagination::MAX_REASSEMBLY_TOTAL,
-                method = method.as_str(),
+                method = %method,
                 "paginated response total exceeds the reassembly cap"
             );
             anyhow::bail!(
@@ -269,7 +269,7 @@ impl BlockchainClient {
             );
         }
         let mut reassembler = pagination::Reassembler::new(first_envelope.total);
-        tracing::info!(%block_number, method = method.as_str(), total = first_envelope.total, "fetching paginated importer data");
+        tracing::info!(%block_number, method = %method, total = first_envelope.total, "fetching paginated importer data");
         let mut envelope = first_envelope;
         loop {
             if reassembler.push(envelope)? {

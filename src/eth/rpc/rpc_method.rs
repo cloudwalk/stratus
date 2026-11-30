@@ -13,6 +13,7 @@ use jsonrpsee::IntoResponse;
 use jsonrpsee::server::RpcModule;
 use jsonrpsee::types::Params;
 use stratus_macros::RegistrationKind;
+use strum::Display;
 use strum::EnumIter;
 use strum::EnumString;
 use strum::IntoStaticStr;
@@ -92,7 +93,7 @@ use crate::eth::rpc::server::web3_client_version;
 /// enforces an arm for each one, so a new variant cannot be introduced without being registered
 /// (or explicitly marked as a skip). The wire name and the registration kind are declared once,
 /// on the variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, IntoStaticStr, RegistrationKind)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, IntoStaticStr, Display, RegistrationKind)]
 pub enum RpcMethod {
     // middleware-intercepted methods
     #[strum(serialize = "eth_sendRawTransaction")]
