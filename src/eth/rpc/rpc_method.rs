@@ -212,8 +212,7 @@ impl RpcMethod {
     }
 }
 
-/// Coerces `&RpcMethod` into `&str` carrying the wire name, so callers pass the enum where a
-/// `&str` is expected. Bounds demanding `&'static str` or `Into<String>` still need `as_str()`.
+/// Coerces `&RpcMethod` into `&str` carrying the wire name, so callers pass the enum where a `&str` is expected.
 impl Deref for RpcMethod {
     type Target = str;
 
