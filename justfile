@@ -120,13 +120,13 @@ stratus-fake-leader-test *args="":
 # ------------------------------------------------------------------------------
 # Test tasks
 # ------------------------------------------------------------------------------
-# Test: run rust tests
+# Test: run rust tests; set COVERAGE=1 to collect and report llvm-cov coverage
 test:
     #!/bin/bash
     source <(just coverage-env)
     cargo test --workspace {{profile_flag}} || exit 1
 
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
         cargo llvm-cov report {{profile_flag}} --lcov --output-path target/llvm-cov/reports/rust_tests.info --ignore-filename-regex data_migration.rs
@@ -137,11 +137,11 @@ test:
 test-doc name="":
     cargo test {{name}} --doc
 
-# Runs tests with coverage and kills stratus after
+# Runs tests and kills stratus after; set COVERAGE=1 to collect and report llvm-cov coverage
 run-test recipe="" *args="":
     #!/bin/bash
     echo "Running test {{recipe}}"
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         cargo llvm-cov clean --workspace
     fi
     source <(just coverage-env)
@@ -152,7 +152,7 @@ run-test recipe="" *args="":
     killport 3001 -s sigterm
     echo "Sleeping for 10 seconds"
     sleep 10
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         echo "Generating reports"
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
@@ -579,8 +579,12 @@ e2e-genesis:
     npx hardhat test test/genesis/genesis.test.ts --network stratus
     killport 3000 -s sigterm
 
+# Exports the llvm-cov instrumentation environment when COVERAGE=1
 coverage-env:
     #!/usr/bin/env bash
+    if [ "${COVERAGE:-}" != "1" ]; then
+        exit 0
+    fi
     if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
         exit 0
     fi
