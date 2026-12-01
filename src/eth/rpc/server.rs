@@ -2041,8 +2041,11 @@ mod tests {
         }
     }
 
-    /// Every non-middleware enum variant must be present on the module built by
-    /// `register_methods`, and every registered method must have a variant on the enum.
+    /// Every enum variant tagged as a registered method must be present on the module built by
+    /// `register_methods`, and every registered method must have a variant on the enum. The
+    /// transaction submission pair is tagged `RegistrationKind::None` because the middleware
+    /// serves it instead, while `eth_unsubscribe` stays expected because the subscription trio
+    /// registers it as a side effect.
     #[tokio::test]
     async fn register_methods_matches_enum() {
         use stratus_macros::HasRegistrationKind;
@@ -2054,7 +2057,10 @@ mod tests {
 
         let registered: std::collections::HashSet<&'static str> = module.method_names().collect();
         let expected: std::collections::HashSet<&'static str> = RpcMethod::iter()
-            .filter(|method| !matches!(method.registration_kind(), RegistrationKind::None))
+            .filter(|method| match method.registration_kind() {
+                RegistrationKind::None => matches!(method, RpcMethod::EthUnsubscribe),
+                _ => true,
+            })
             .map(|method| method.as_str())
             .collect();
 
@@ -2066,7 +2072,8 @@ mod tests {
     }
 
     /// The jsonrpsee callback flavor installed by `RpcMethod::register` must match the
-    /// `RegistrationKind` declared on each variant.
+    /// `RegistrationKind` declared on each variant. The `eth_unsubscribe` variant keeps the
+    /// `None` kind, but the subscription trio still registers it as the unsubscribe half.
     #[tokio::test]
     async fn registration_kind_matches_module_flavor() {
         use jsonrpsee::MethodCallback;
@@ -2080,6 +2087,7 @@ mod tests {
         for method in RpcMethod::iter() {
             match (method.registration_kind(), methods.method(method.as_str())) {
                 (RegistrationKind::None, None) => {}
+                (RegistrationKind::None, Some(MethodCallback::Unsubscription(_))) => {}
                 (RegistrationKind::Sync(_), Some(MethodCallback::Sync(_))) => {}
                 (RegistrationKind::Async(_) | RegistrationKind::Blocking(_), Some(MethodCallback::Async(_))) => {}
                 (RegistrationKind::Subscription, Some(MethodCallback::Subscription(_)) | Some(MethodCallback::Unsubscription(_))) => {}
