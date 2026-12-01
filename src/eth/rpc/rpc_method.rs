@@ -384,19 +384,6 @@ impl RegistrationKind {
     }
 }
 
-impl std::fmt::Debug for RegistrationKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self {
-            Self::Sync(_) => "Sync",
-            Self::Async(_) => "Async",
-            Self::Blocking(_) => "Blocking",
-            Self::Middleware => "Middleware",
-            Self::Subscription => "Subscription",
-        };
-        f.write_str(name)
-    }
-}
-
 impl RpcMethod {
     /// Exact JSON-RPC wire name of the method.
     pub fn as_str(self) -> &'static str {
