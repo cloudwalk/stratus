@@ -2054,7 +2054,7 @@ mod tests {
 
         let registered: std::collections::HashSet<&'static str> = module.method_names().collect();
         let expected: std::collections::HashSet<&'static str> = RpcMethod::iter()
-            .filter(|method| !matches!(method.registration_kind(), RegistrationKind::Middleware))
+            .filter(|method| !matches!(method.registration_kind(), RegistrationKind::None))
             .map(|method| method.as_str())
             .collect();
 
@@ -2079,7 +2079,7 @@ mod tests {
 
         for method in RpcMethod::iter() {
             match (method.registration_kind(), methods.method(method.as_str())) {
-                (RegistrationKind::Middleware, None) => {}
+                (RegistrationKind::None, None) => {}
                 (RegistrationKind::Sync(_), Some(MethodCallback::Sync(_))) => {}
                 (RegistrationKind::Async(_) | RegistrationKind::Blocking(_), Some(MethodCallback::Async(_))) => {}
                 (RegistrationKind::Subscription, Some(MethodCallback::Subscription(_)) | Some(MethodCallback::Unsubscription(_))) => {}
