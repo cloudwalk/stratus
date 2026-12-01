@@ -9,6 +9,7 @@ use std::future::Future;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use anyhow::Context;
 use jsonrpsee::Extensions;
 use jsonrpsee::IntoResponse;
 use jsonrpsee::server::RpcModule;
@@ -356,7 +357,12 @@ impl RegistrationKind {
         R: IntoResponse + 'static,
         F: Fn(Params, &RpcContext, &Extensions) -> R + Copy + Send + Sync + 'static,
     {
-        Self::Sync(Box::new(move |module, method| module.register(method, callback)))
+        Self::Sync(Box::new(move |module, method| {
+            module
+                .register_method(method.as_str(), callback)
+                .map(|_| ())
+                .context("failed to register method")
+        }))
     }
 
     /// Registers `callback` as an async method.
@@ -366,7 +372,12 @@ impl RegistrationKind {
         Fun: Fn(Params<'static>, Arc<RpcContext>, Extensions) -> Fut + Copy + Send + Sync + 'static,
         Fut: Future<Output = R> + Send,
     {
-        Self::Async(Box::new(move |module, method| module.register_async(method, handler)))
+        Self::Async(Box::new(move |module, method| {
+            module
+                .register_async_method(method.as_str(), handler)
+                .map(|_| ())
+                .context("failed to register async method")
+        }))
     }
 
     /// Registers `callback` as a blocking method.
@@ -375,7 +386,12 @@ impl RegistrationKind {
         R: IntoResponse + 'static,
         F: Fn(Params, Arc<RpcContext>, Extensions) -> R + Copy + Send + Sync + 'static,
     {
-        Self::Blocking(Box::new(move |module, method| module.register_blocking(method, handler)))
+        Self::Blocking(Box::new(move |module, method| {
+            module
+                .register_blocking_method(method.as_str(), handler)
+                .map(|_| ())
+                .context("failed to register blocking method")
+        }))
     }
 }
 
@@ -394,59 +410,6 @@ impl RpcMethod {
                 module.register_subscription(&RpcMethod::EthSubscribe, &RpcMethod::EthSubscription, &RpcMethod::EthUnsubscribe, eth_subscribe)?;
             }
         }
-        Ok(())
-    }
-}
-
-/// jsonrpsee registration wrappers taking the wire name from [`RpcMethod`], so the registration
-/// call sites and the enum cannot drift apart.
-trait RpcModuleRegisterExt {
-    /// Synchronous flavor, forwards to [`RpcModule::register_method`].
-    fn register<R, F>(&mut self, method: RpcMethod, callback: F) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        F: Fn(Params, &RpcContext, &Extensions) -> R + Send + Sync + 'static;
-
-    /// Blocking flavor, forwards to [`RpcModule::register_blocking_method`].
-    fn register_blocking<R, F>(&mut self, method: RpcMethod, callback: F) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        F: Fn(Params, Arc<RpcContext>, Extensions) -> R + Clone + Send + Sync + 'static;
-
-    /// Async flavor, forwards to [`RpcModule::register_async_method`].
-    fn register_async<R, Fun, Fut>(&mut self, method: RpcMethod, callback: Fun) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        Fun: Fn(Params<'static>, Arc<RpcContext>, Extensions) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = R> + Send;
-}
-
-impl RpcModuleRegisterExt for RpcModule<RpcContext> {
-    fn register<R, F>(&mut self, method: RpcMethod, callback: F) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        F: Fn(Params, &RpcContext, &Extensions) -> R + Send + Sync + 'static,
-    {
-        self.register_method(method.as_str(), callback)?;
-        Ok(())
-    }
-
-    fn register_blocking<R, F>(&mut self, method: RpcMethod, callback: F) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        F: Fn(Params, Arc<RpcContext>, Extensions) -> R + Clone + Send + Sync + 'static,
-    {
-        self.register_blocking_method(method.as_str(), callback)?;
-        Ok(())
-    }
-
-    fn register_async<R, Fun, Fut>(&mut self, method: RpcMethod, callback: Fun) -> anyhow::Result<()>
-    where
-        R: IntoResponse + 'static,
-        Fun: Fn(Params<'static>, Arc<RpcContext>, Extensions) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = R> + Send,
-    {
-        self.register_async_method(method.as_str(), callback)?;
         Ok(())
     }
 }
