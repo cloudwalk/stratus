@@ -97,27 +97,28 @@ mod tests {
     }
 
     #[test]
-    fn respond_without_pagination_is_byte_identical() {
+    fn respond_without_pagination_returns_value() {
         let value = json!({"block": "abc", "receipts": [1, 2, 3]});
-        let raw = respond(value.clone(), None, 1024).expect("respond");
-        assert_eq!(raw.get(), serde_json::to_string(&value).expect_infallible());
+        let result = respond(value.clone(), None, 1024).expect("respond");
+        assert_eq!(result, value);
     }
 
     #[test]
     fn respond_with_fitting_response_returns_full() {
         let value = json!({"block": "abc"});
-        let raw = respond(value.clone(), Some(PaginationParams { offset: 0, format: None }), 1024).expect("respond");
-        assert_eq!(raw.get(), serde_json::to_string(&value).expect_infallible());
+        let result = respond(value.clone(), Some(PaginationParams { offset: 0, format: None }), 1024).expect("respond");
+        assert_eq!(result, value);
     }
 
     #[test]
     fn respond_with_oversized_response_returns_envelope() {
         let value = json!({"block": "a somewhat long value that will not fit"});
-        let raw = respond(value.clone(), Some(PaginationParams { offset: 0, format: None }), MARGIN + 16).expect("respond");
+        let result = respond(value.clone(), Some(PaginationParams { offset: 0, format: None }), MARGIN + 16).expect("respond");
+        let serialized = serde_json::to_string(&result).expect_infallible();
 
         let full = serde_json::to_string(&value).expect_infallible();
-        assert!(is_envelope(raw.get()));
-        let envelope = parse_envelope(raw.get()).expect("parse envelope");
+        assert!(is_envelope(&serialized));
+        let envelope = parse_envelope(&serialized).expect("parse envelope");
         assert_eq!(envelope.total, full.len() as u64);
         let chunk = BASE64_STANDARD.decode(&envelope.chunk).expect("decode chunk");
         assert_eq!(chunk, &full.as_bytes()[..chunk.len()]);
@@ -132,9 +133,10 @@ mod tests {
         let mut reassembler = Reassembler::new(0);
         let mut offset = 0;
         while offset < full.len() as u64 {
-            let raw = respond(value.clone(), Some(PaginationParams { offset, format: None }), limit).expect("respond");
-            assert!(is_envelope(raw.get()), "expected envelope at offset {offset}");
-            let envelope = parse_envelope(raw.get()).expect("parse envelope");
+            let result = respond(value.clone(), Some(PaginationParams { offset, format: None }), limit).expect("respond");
+            let serialized = serde_json::to_string(&result).expect_infallible();
+            assert!(is_envelope(&serialized), "expected envelope at offset {offset}");
+            let envelope = parse_envelope(&serialized).expect("parse envelope");
             assert!(
                 envelope.chunk.len() <= (limit - MARGIN) as usize,
                 "wire chunk of {} chars exceeds the budget",
@@ -158,8 +160,9 @@ mod tests {
         let full = serde_json::to_string(&value).expect("serialize");
 
         let result = respond(value, Some(PaginationParams { offset: 0, format: None }), full.len() as u32 + MARGIN).expect("should respond");
-        assert_eq!(result.get(), full);
-        assert!(!is_envelope(result.get()));
+        let serialized = serde_json::to_string(&result).expect_infallible();
+        assert_eq!(serialized, full);
+        assert!(!is_envelope(&serialized));
     }
 
     #[test]
@@ -182,7 +185,7 @@ mod tests {
             .expect("multi-byte char");
         assert!(!full.is_char_boundary(misaligned));
 
-        let raw = respond(
+        let result = respond(
             value,
             Some(PaginationParams {
                 offset: misaligned as u64,
@@ -191,9 +194,10 @@ mod tests {
             MARGIN + 8,
         )
         .expect("should respond");
-        assert!(is_envelope(raw.get()));
+        let serialized = serde_json::to_string(&result).expect_infallible();
+        assert!(is_envelope(&serialized));
 
-        let envelope = parse_envelope(raw.get()).expect("parse envelope");
+        let envelope = parse_envelope(&serialized).expect("parse envelope");
         let chunk = BASE64_STANDARD.decode(&envelope.chunk).expect("decode chunk");
         assert_eq!(chunk, &full.as_bytes()[misaligned..misaligned + chunk.len()]);
     }

@@ -35,7 +35,6 @@ use base64::prelude::BASE64_STANDARD;
 use jsonrpsee::types::ParamsSequence;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::value::RawValue;
 use serde_json::value::to_raw_value;
 
 use crate::alias::JsonValue;
@@ -160,24 +159,23 @@ pub fn parse_envelope(raw: &str) -> anyhow::Result<PaginationEnvelope> {
 
 /// Builds the method result, paginating when the follower asked for it and the response is too big.
 ///
-/// - `pagination` absent: returns the value as-is (byte-identical to the non-paginated behavior).
+/// - `pagination` absent: returns the value as-is.
 /// - `pagination` present and the serialized value fits in one response: returns the full value.
 /// - `pagination` present and the serialized value does not fit: returns a [`PaginatedResponse`]
 ///   with the chunk starting at the requested offset.
 ///
 /// The leader alone decides the chunk size, derived from its own response size limit.
-pub fn respond(value: JsonValue, pagination: Option<PaginationParams>, max_response_bytes: u32) -> Result<Box<RawValue>, StratusError> {
-    let raw = to_raw_value(&value).map_err(|e| StratusError::Unexpected(crate::eth::types::UnexpectedError::Unexpected(anyhow::anyhow!(e))))?;
-
+pub fn respond(value: JsonValue, pagination: Option<PaginationParams>, max_response_bytes: u32) -> Result<JsonValue, StratusError> {
     let Some(pagination) = pagination else {
-        return Ok(raw);
+        return Ok(value);
     };
 
+    let raw = to_raw_value(&value).map_err(|e| StratusError::Unexpected(crate::eth::types::UnexpectedError::Unexpected(anyhow::anyhow!(e))))?;
     let full = raw.get();
     let budget = max_response_bytes.saturating_sub(MARGIN) as usize;
 
     if full.len() <= budget {
-        return Ok(raw);
+        return Ok(value);
     }
 
     let offset = usize::try_from(pagination.offset).unwrap_or(usize::MAX);
@@ -206,7 +204,7 @@ pub fn respond(value: JsonValue, pagination: Option<PaginationParams>, max_respo
             chunk,
         },
     };
-    to_raw_value(&envelope).map_err(|e| StratusError::Unexpected(crate::eth::types::UnexpectedError::Unexpected(anyhow::anyhow!(e))))
+    Ok(to_json_value(envelope))
 }
 
 /// Builds pagination request params for the follower side.
