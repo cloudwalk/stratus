@@ -37,6 +37,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use serde_json::value::to_raw_value;
 use stratus_metrics as metrics;
+use strum::IntoEnumIterator;
 use tokio::runtime::Handle;
 use tokio::select;
 use tokio::sync::Semaphore;
@@ -75,6 +76,7 @@ use crate::eth::rpc::LogFilterInput;
 use crate::eth::rpc::RpcContext;
 use crate::eth::rpc::RpcError;
 use crate::eth::rpc::RpcHttpMiddleware;
+use crate::eth::rpc::RpcMethod;
 use crate::eth::rpc::RpcMiddleware;
 use crate::eth::rpc::RpcServerConfig;
 use crate::eth::rpc::RpcSubscriptions;
@@ -272,10 +274,10 @@ impl Server {
         let rpc_middleware = RpcServiceBuilder::new().layer_fn(move |service| RpcMiddleware::new(service, Arc::clone(&ctx)));
         let http_middleware = tower::ServiceBuilder::new().layer(cors).layer_fn(RpcHttpMiddleware::new).layer(
             ProxyGetRequestLayer::new([
-                ("/health", "stratus_health"),
-                ("/version", "stratus_version"),
-                ("/config", "stratus_config"),
-                ("/state", "stratus_state"),
+                ("/health", RpcMethod::StratusHealth.as_str()),
+                ("/version", RpcMethod::StratusVersion.as_str()),
+                ("/config", RpcMethod::StratusConfig.as_str()),
+                ("/state", RpcMethod::StratusState.as_str()),
             ])
             .unwrap(),
         );
@@ -362,109 +364,9 @@ impl Server {
 }
 
 fn register_methods(mut module: RpcModule<RpcContext>) -> anyhow::Result<RpcModule<RpcContext>> {
-    // dev mode methods
-    #[cfg(feature = "dev")]
-    {
-        module.register_blocking_method("evm_setNextBlockTimestamp", evm_set_next_block_timestamp)?;
-        module.register_blocking_method("evm_mine", evm_mine)?;
-        module.register_blocking_method("hardhat_reset", stratus_reset)?;
-        module.register_blocking_method("stratus_reset", stratus_reset)?;
-        module.register_blocking_method("hardhat_setStorageAt", stratus_set_storage_at)?;
-        module.register_blocking_method("stratus_setStorageAt", stratus_set_storage_at)?;
-        module.register_blocking_method("hardhat_setNonce", stratus_set_nonce)?;
-        module.register_blocking_method("stratus_setNonce", stratus_set_nonce)?;
-        module.register_blocking_method("hardhat_setBalance", stratus_set_balance)?;
-        module.register_blocking_method("stratus_setBalance", stratus_set_balance)?;
-        module.register_blocking_method("hardhat_setCode", stratus_set_code)?;
-        module.register_blocking_method("stratus_setCode", stratus_set_code)?;
-        module.register_blocking_method("stratus_clearCache", stratus_clear_cache)?;
+    for method in RpcMethod::iter() {
+        method.register(&mut module)?;
     }
-
-    // stratus status
-    module.register_async_method("stratus_health", stratus_health)?;
-
-    // stratus admin
-    module.register_method("stratus_enableTransactions", stratus_enable_transactions)?;
-    module.register_method("stratus_disableTransactions", stratus_disable_transactions)?;
-    module.register_method("stratus_enableMiner", stratus_enable_miner)?;
-    module.register_blocking_method("stratus_disableMiner", stratus_disable_miner)?;
-    module.register_method("stratus_enableUnknownClients", stratus_enable_unknown_clients)?;
-    module.register_method("stratus_disableUnknownClients", stratus_disable_unknown_clients)?;
-    module.register_method("stratus_blockClient", stratus_block_client)?;
-    module.register_method("stratus_unblockClient", stratus_unblock_client)?;
-    module.register_method("stratus_clearBlockedClients", stratus_clear_blocked_clients)?;
-    module.register_method("stratus_enableRestartOnUnhealthy", stratus_enable_restart_on_unhealthy)?;
-    module.register_method("stratus_disableRestartOnUnhealthy", stratus_disable_restart_on_unhealthy)?;
-    module.register_async_method("stratus_changeToLeader", stratus_change_to_leader)?;
-    module.register_async_method("stratus_changeToFollower", stratus_change_to_follower)?;
-    module.register_async_method("stratus_initImporter", stratus_init_importer)?;
-    module.register_async_method("stratus_shutdownImporter", stratus_shutdown_importer)?;
-    module.register_async_method("stratus_changeMinerMode", stratus_change_miner_mode)?;
-    module.register_async_method("stratus_emitBlockEvents", stratus_emit_block_events)?;
-
-    // stratus state
-    module.register_method("stratus_version", stratus_version)?;
-    module.register_method("stratus_config", stratus_config)?;
-    module.register_method("stratus_state", stratus_state)?;
-
-    module.register_async_method("stratus_getSubscriptions", stratus_get_subscriptions)?;
-    module.register_method("stratus_pendingTransactionsCount", stratus_pending_transactions_count)?;
-
-    // blockchain
-    module.register_method("net_version", net_version)?;
-    module.register_async_method("net_listening", net_listening)?;
-    module.register_method("eth_chainId", eth_chain_id)?;
-    module.register_method("web3_clientVersion", web3_client_version)?;
-
-    // gas
-    module.register_method("eth_gasPrice", eth_gas_price)?;
-
-    // stratus importing helpers
-    // dispatched to the dedicated exporter runtime, so importer requests cannot stall behind a
-    // saturated main blocking pool (which makes followers fall behind)
-    module.register_async_method("stratus_getBlockAndReceipts", |params, ctx, ext| {
-        dispatch_exporter_method(stratus_get_block_and_receipts, params, ctx, ext)
-    })?;
-    module.register_async_method("stratus_getBlockWithChanges", |params, ctx, ext| {
-        dispatch_exporter_method(stratus_get_block_with_changes, params, ctx, ext)
-    })?;
-
-    // block
-    // `eth_blockNumber` is on the follower sync critical path (polled every sync interval), so it
-    // is also dispatched to the dedicated exporter runtime
-    module.register_async_method("eth_blockNumber", |params, ctx, ext| {
-        dispatch_exporter_method(eth_block_number, params, ctx, ext)
-    })?;
-    module.register_blocking_method("eth_getBlockByNumber", eth_get_block_by_number)?;
-    module.register_blocking_method("eth_getBlockByHash", eth_get_block_by_hash)?;
-    module.register_blocking_method("stratus_getBlockByTimestamp", stratus_get_block_by_timestamp)?;
-    module.register_method("eth_getUncleByBlockHashAndIndex", eth_get_uncle_by_block_hash_and_index)?;
-
-    // transactions
-    module.register_blocking_method("eth_getTransactionByHash", eth_get_transaction_by_hash)?;
-    module.register_blocking_method("eth_getTransactionReceipt", eth_get_transaction_receipt)?;
-    module.register_blocking_method("eth_estimateGas", eth_estimate_gas)?;
-    module.register_blocking_method("eth_call", eth_call)?;
-    module.register_blocking_method("stratus_call", stratus_call)?;
-    module.register_blocking_method("stratus_accessList", stratus_access_list)?;
-    module.register_blocking_method("stratus_getTransactionResult", stratus_get_transaction_result)?;
-    module.register_blocking_method("debug_traceTransaction", debug_trace_transaction)?;
-
-    // logs
-    module.register_blocking_method("eth_getLogs", eth_get_logs)?;
-
-    // account
-    module.register_method("eth_accounts", eth_accounts)?;
-    module.register_blocking_method("eth_getTransactionCount", eth_get_transaction_count)?;
-    module.register_blocking_method("eth_getBalance", eth_get_balance)?;
-    module.register_blocking_method("eth_getCode", eth_get_code)?;
-
-    // storage
-    module.register_blocking_method("eth_getStorageAt", eth_get_storage_at)?;
-
-    // subscriptions
-    module.register_subscription("eth_subscribe", "eth_subscription", "eth_unsubscribe", eth_subscribe)?;
-
     Ok(module)
 }
 
@@ -474,7 +376,7 @@ fn register_methods(mut module: RpcModule<RpcContext>) -> anyhow::Result<RpcModu
 /// external traffic (`eth_call`, `eth_getLogs`, ...), queued importer requests stall and followers
 /// fall behind. The exporter runtime's dedicated blocking pool keeps them isolated. Falls back to
 /// the main runtime's blocking pool when the exporter runtime is no longer available (shutdown).
-async fn dispatch_exporter_method<T, F>(handler: F, params: Params<'static>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<T, StratusError>
+pub(crate) async fn dispatch_exporter_method<T, F>(handler: F, params: Params<'static>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<T, StratusError>
 where
     T: Send + 'static,
     F: FnOnce(Params<'static>, Arc<RpcContext>, Extensions) -> Result<T, StratusError> + Send + 'static,
@@ -489,24 +391,47 @@ where
     })
 }
 
+/// Exposes [stratus_get_block_and_receipts] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn stratus_get_block_and_receipts_dispatch(
+    params: Params<'static>,
+    ctx: Arc<RpcContext>,
+    ext: Extensions,
+) -> Result<Box<RawValue>, StratusError> {
+    dispatch_exporter_method(stratus_get_block_and_receipts, params, ctx, ext).await
+}
+
+/// Exposes [stratus_get_block_with_changes] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn stratus_get_block_with_changes_dispatch(
+    params: Params<'static>,
+    ctx: Arc<RpcContext>,
+    ext: Extensions,
+) -> Result<Box<RawValue>, StratusError> {
+    dispatch_exporter_method(stratus_get_block_with_changes, params, ctx, ext).await
+}
+
+/// Exposes [eth_block_number] to the `#[kind]` tags, keeping the exporter dispatch.
+pub(crate) async fn eth_block_number_dispatch(params: Params<'static>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+    dispatch_exporter_method(eth_block_number, params, ctx, ext).await
+}
+
 // -----------------------------------------------------------------------------
 // Debug
 // -----------------------------------------------------------------------------
 
 #[cfg(feature = "dev")]
-fn evm_mine(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn evm_mine(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     ctx.server.miner.mine_local_and_commit()?;
     Ok(to_json_value(true))
 }
 
 #[cfg(feature = "dev")]
-fn stratus_clear_cache(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_clear_cache(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     ctx.server.storage.clear_cache();
     Ok(to_json_value(true))
 }
 
 #[cfg(feature = "dev")]
-fn evm_set_next_block_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn evm_set_next_block_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     use crate::eth::types::UnixTime;
     use crate::log_and_err;
 
@@ -524,7 +449,7 @@ fn evm_set_next_block_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, _: Ext
 // -----------------------------------------------------------------------------
 
 #[allow(unused_variables)]
-async fn stratus_health(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_health(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     #[cfg(feature = "dev")]
     ctx.server.update_health().await;
 
@@ -545,7 +470,7 @@ async fn stratus_health(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> R
 // -----------------------------------------------------------------------------
 
 #[cfg(feature = "dev")]
-fn stratus_reset(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_reset(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     // make the reset exclusive with transaction execution, mining and commit, otherwise a concurrent mine can
     // permanently desync the pending and mined block numbers
     let _mining_locks = ctx.server.miner.lock_state_for_reset();
@@ -554,7 +479,7 @@ fn stratus_reset(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<J
 }
 
 #[cfg(feature = "dev")]
-fn stratus_set_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_set_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     let (params, address) = next_rpc_param::<Address>(params.sequence())?;
     let (params, index) = next_rpc_param::<SlotIndex>(params)?;
     let (_, value) = next_rpc_param::<SlotValue>(params)?;
@@ -567,7 +492,7 @@ fn stratus_set_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, _: Extension
 }
 
 #[cfg(feature = "dev")]
-fn stratus_set_nonce(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_set_nonce(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     let (params, address) = next_rpc_param::<Address>(params.sequence())?;
     let (_, nonce) = next_rpc_param::<Nonce>(params)?;
 
@@ -579,7 +504,7 @@ fn stratus_set_nonce(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) ->
 }
 
 #[cfg(feature = "dev")]
-fn stratus_set_balance(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_set_balance(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     let (params, address) = next_rpc_param::<Address>(params.sequence())?;
     let (_, balance) = next_rpc_param::<Wei>(params)?;
 
@@ -591,7 +516,7 @@ fn stratus_set_balance(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) 
 }
 
 #[cfg(feature = "dev")]
-fn stratus_set_code(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_set_code(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     let (params, address) = next_rpc_param::<Address>(params.sequence())?;
     let (_, code) = next_rpc_param::<Bytes>(params)?;
 
@@ -604,7 +529,7 @@ fn stratus_set_code(params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> 
 
 static MODE_CHANGE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
 
-async fn stratus_change_to_leader(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_change_to_leader(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     ext.authentication().auth_admin()?;
     let permit = MODE_CHANGE_SEMAPHORE.try_acquire();
     let _permit: SemaphorePermit = match permit {
@@ -655,7 +580,7 @@ async fn stratus_change_to_leader(_: Params<'_>, ctx: Arc<RpcContext>, ext: Exte
     Ok(json!(true))
 }
 
-async fn stratus_change_to_follower(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_change_to_follower(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     ext.authentication().auth_admin()?;
     let permit = MODE_CHANGE_SEMAPHORE.try_acquire();
     let _permit: SemaphorePermit = match permit {
@@ -713,7 +638,7 @@ async fn stratus_change_to_follower(params: Params<'_>, ctx: Arc<RpcContext>, ex
     Ok(json!(true))
 }
 
-async fn stratus_init_importer(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_init_importer(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     ext.authentication().auth_admin()?;
     let (params, external_rpc) = next_rpc_param::<String>(params.sequence())?;
     let (params, external_rpc_ws) = next_rpc_param::<String>(params)?;
@@ -746,7 +671,7 @@ async fn stratus_init_importer(params: Params<'_>, ctx: Arc<RpcContext>, ext: Ex
     importer_config.init_follower_importer(ctx).await
 }
 
-async fn stratus_shutdown_importer(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_shutdown_importer(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     ext.authentication().auth_admin()?;
     if GlobalState::get_node_mode() != NodeMode::Follower {
         tracing::error!("node is currently not a follower");
@@ -774,7 +699,7 @@ async fn stratus_shutdown_importer(_: Params<'_>, ctx: Arc<RpcContext>, ext: Ext
     Ok(json!(true))
 }
 
-async fn stratus_change_miner_mode(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_change_miner_mode(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     ext.authentication().auth_admin()?;
     let (_, mode_str) = next_rpc_param::<String>(params.sequence())?;
 
@@ -839,81 +764,81 @@ async fn change_miner_mode(new_mode: MinerMode, ctx: &RpcContext) -> Result<Json
     Ok(json!(true))
 }
 
-fn stratus_enable_unknown_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_enable_unknown_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_unknown_client_enabled(true);
     Ok(GlobalState::is_unknown_client_enabled())
 }
 
-fn stratus_disable_unknown_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_disable_unknown_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_unknown_client_enabled(false);
     Ok(GlobalState::is_unknown_client_enabled())
 }
 
-fn stratus_block_client(params: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
+pub(crate) fn stratus_block_client(params: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
     ext.authentication().auth_admin()?;
     let (_, client) = next_rpc_param::<String>(params.sequence())?;
     GlobalState::add_blocked_client(&client);
     Ok(GlobalState::list_blocked_clients())
 }
 
-fn stratus_unblock_client(params: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
+pub(crate) fn stratus_unblock_client(params: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
     ext.authentication().auth_admin()?;
     let (_, client) = next_rpc_param::<String>(params.sequence())?;
     GlobalState::remove_blocked_client(&client);
     Ok(GlobalState::list_blocked_clients())
 }
 
-fn stratus_clear_blocked_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
+pub(crate) fn stratus_clear_blocked_clients(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<Vec<String>, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::clear_blocked_clients();
     Ok(GlobalState::list_blocked_clients())
 }
 
-fn stratus_enable_transactions(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_enable_transactions(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_transactions_enabled(true);
     Ok(GlobalState::is_transactions_enabled())
 }
 
-fn stratus_disable_transactions(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_disable_transactions(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_transactions_enabled(false);
     Ok(GlobalState::is_transactions_enabled())
 }
 
-fn stratus_enable_miner(_: Params<'_>, ctx: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_enable_miner(_: Params<'_>, ctx: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     ctx.server.miner.unpause();
     Ok(true)
 }
 
-fn stratus_disable_miner(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_disable_miner(_: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     ctx.server.miner.pause()?;
     Ok(false)
 }
 
 /// Returns the count of executed transactions waiting to enter the next block.
-fn stratus_pending_transactions_count(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> usize {
+pub(crate) fn stratus_pending_transactions_count(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> usize {
     ctx.server.storage.pending_transactions().len()
 }
 
-fn stratus_disable_restart_on_unhealthy(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_disable_restart_on_unhealthy(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_restart_on_unhealthy(false);
     Ok(GlobalState::restart_on_unhealthy())
 }
 
-fn stratus_enable_restart_on_unhealthy(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
+pub(crate) fn stratus_enable_restart_on_unhealthy(_: Params<'_>, _: &RpcContext, ext: &Extensions) -> Result<bool, StratusError> {
     ext.authentication().auth_admin()?;
     GlobalState::set_restart_on_unhealthy(true);
     Ok(GlobalState::restart_on_unhealthy())
 }
 
 /// Emit the kafka events for the transactions in a block on-demand.
-async fn stratus_emit_block_events(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<(), StratusError> {
+pub(crate) async fn stratus_emit_block_events(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<(), StratusError> {
     ext.authentication().auth_admin()?;
     let (params, filter) = next_rpc_param::<BlockFilter>(params.sequence())?;
     let (_, kafka_config_override) = next_rpc_param_or_default::<Option<KafkaConfig>>(params)?;
@@ -939,20 +864,20 @@ async fn stratus_emit_block_events(params: Params<'_>, ctx: Arc<RpcContext>, ext
 // Stratus - State
 // -----------------------------------------------------------------------------
 
-fn stratus_version(_: Params<'_>, _: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_version(_: Params<'_>, _: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
     Ok(build_info::as_json())
 }
 
-fn stratus_config(_: Params<'_>, ctx: &RpcContext, ext: &Extensions) -> Result<StratusConfig, StratusError> {
+pub(crate) fn stratus_config(_: Params<'_>, ctx: &RpcContext, ext: &Extensions) -> Result<StratusConfig, StratusError> {
     ext.authentication().auth_admin()?;
     Ok(ctx.server.app_config.clone())
 }
 
-fn stratus_state(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_state(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
     Ok(GlobalState::get_global_state_as_json(ctx))
 }
 
-async fn stratus_get_subscriptions(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn stratus_get_subscriptions(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     // NOTE: this is a workaround for holding only one lock at a time
     let pending_txs = serde_json::to_value(ctx.subs.pending_txs.read().await.values().collect_vec()).expect_infallible();
     let new_heads = serde_json::to_value(ctx.subs.new_heads.read().await.values().collect_vec()).expect_infallible();
@@ -970,7 +895,7 @@ async fn stratus_get_subscriptions(_: Params<'_>, ctx: Arc<RpcContext>, _: Exten
 // Blockchain
 // -----------------------------------------------------------------------------
 
-async fn net_listening(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) async fn net_listening(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     let net_listening = stratus_health(params, ctx, ext).await;
 
     tracing::info!(net_listening = ?net_listening, "network listening status");
@@ -978,15 +903,15 @@ async fn net_listening(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions
     net_listening
 }
 
-fn net_version(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
+pub(crate) fn net_version(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
     ctx.server.chain_id.to_string()
 }
 
-fn eth_chain_id(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
+pub(crate) fn eth_chain_id(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
     hex_num(ctx.server.chain_id)
 }
 
-fn web3_client_version(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
+pub(crate) fn web3_client_version(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> String {
     ctx.client_version.to_owned()
 }
 
@@ -994,7 +919,7 @@ fn web3_client_version(_: Params<'_>, ctx: &RpcContext, _: &Extensions) -> Strin
 // Gas
 // -----------------------------------------------------------------------------
 
-fn eth_gas_price(_: Params<'_>, _: &RpcContext, _: &Extensions) -> String {
+pub(crate) fn eth_gas_price(_: Params<'_>, _: &RpcContext, _: &Extensions) -> String {
     hex_zero()
 }
 
@@ -1002,7 +927,7 @@ fn eth_gas_price(_: Params<'_>, _: &RpcContext, _: &Extensions) -> String {
 // Block
 // -----------------------------------------------------------------------------
 
-fn eth_block_number(_params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_block_number(_params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_blockNumber", block_number = field::Empty).entered();
@@ -1014,7 +939,7 @@ fn eth_block_number(_params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) 
     Ok(to_json_value(block_number))
 }
 
-fn stratus_get_block_and_receipts(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<Box<RawValue>, StratusError> {
+pub(crate) fn stratus_get_block_and_receipts(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<Box<RawValue>, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::stratus_getBlockAndReceipts").entered();
@@ -1050,7 +975,7 @@ fn stratus_get_block_and_receipts(params: Params<'_>, ctx: Arc<RpcContext>, ext:
     pagination::respond(value, pagination, ctx.server.rpc_config.rpc_max_response_size_bytes)
 }
 
-fn stratus_get_block_with_changes(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<Box<RawValue>, StratusError> {
+pub(crate) fn stratus_get_block_with_changes(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<Box<RawValue>, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::stratus_getBlockWithChanges").entered();
@@ -1072,7 +997,7 @@ fn stratus_get_block_with_changes(params: Params<'_>, ctx: Arc<RpcContext>, ext:
     pagination::respond(json!(block), pagination, ctx.server.rpc_config.rpc_max_response_size_bytes)
 }
 
-fn eth_get_block_by_hash(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_block_by_hash(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     let _middleware_enter = ext.enter_middleware_span();
 
     let _method_enter = info_span!(
@@ -1094,7 +1019,7 @@ fn eth_get_block_by_hash(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensio
     eth_get_block_by_selector(filter, full_transactions, ctx)
 }
 
-fn eth_get_block_by_number(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_block_by_number(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     let _middleware_enter = ext.enter_middleware_span();
 
     let _method_enter = info_span!(
@@ -1146,11 +1071,11 @@ fn eth_get_block_by_selector(filter: BlockFilter, full_transactions: bool, ctx: 
     }
 }
 
-fn eth_get_uncle_by_block_hash_and_index(_: Params<'_>, _: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_uncle_by_block_hash_and_index(_: Params<'_>, _: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
     Ok(JsonValue::Null)
 }
 
-fn stratus_get_block_by_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_get_block_by_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!(
         "rpc::stratus_getBlockByTimestamp",
@@ -1175,7 +1100,7 @@ fn stratus_get_block_by_timestamp(params: Params<'_>, ctx: Arc<RpcContext>, ext:
 // Transaction
 // -----------------------------------------------------------------------------
 
-fn eth_get_transaction_by_hash(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_transaction_by_hash(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getTransactionByHash", tx_hash = field::Empty, found = field::Empty).entered();
@@ -1222,7 +1147,7 @@ fn rpc_get_transaction_receipt(params: Params<'_>, ctx: Arc<RpcContext>) -> Resu
     Ok(tx)
 }
 
-fn eth_get_transaction_receipt(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_transaction_receipt(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getTransactionReceipt", tx_hash = field::Empty, found = field::Empty).entered();
@@ -1239,7 +1164,7 @@ fn eth_get_transaction_receipt(params: Params<'_>, ctx: Arc<RpcContext>, ext: Ex
     }
 }
 
-fn stratus_get_transaction_result(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_get_transaction_result(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::stratus_get_transaction_result", tx_hash = field::Empty, found = field::Empty).entered();
@@ -1256,7 +1181,7 @@ fn stratus_get_transaction_result(params: Params<'_>, ctx: Arc<RpcContext>, ext:
     }
 }
 
-fn eth_estimate_gas(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_estimate_gas(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_estimateGas", tx_from = field::Empty, tx_to = field::Empty).entered();
@@ -1331,7 +1256,7 @@ fn rpc_call(params: Params<'_>, ctx: Arc<RpcContext>) -> Result<CallExecutionOut
     ctx.server.executor.execute_local_call(call, target_state)
 }
 
-fn eth_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_call", tx_from = field::Empty, tx_to = field::Empty, filter = field::Empty).entered();
@@ -1355,7 +1280,7 @@ fn eth_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result
     }
 }
 
-fn debug_trace_transaction(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn debug_trace_transaction(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::debug_traceTransaction", tx_hash = field::Empty,).entered();
@@ -1385,7 +1310,7 @@ fn debug_trace_transaction(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extens
     }
 }
 
-fn stratus_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn stratus_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::stratus_call", tx_from = field::Empty, tx_to = field::Empty, filter = field::Empty).entered();
@@ -1412,7 +1337,7 @@ fn stratus_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Re
     }
 }
 
-fn stratus_access_list(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn stratus_access_list(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::stratus_accessList", tx_from = field::Empty, tx_to = field::Empty).entered();
@@ -1605,7 +1530,7 @@ fn _prepare_eth_send_raw_transaction(
 // Logs
 // -----------------------------------------------------------------------------
 
-fn eth_get_logs(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_get_logs(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<JsonValue, StratusError> {
     const MAX_BLOCK_RANGE: u64 = 5_000;
 
     // enter span
@@ -1665,11 +1590,11 @@ fn eth_get_logs(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Re
 // Account
 // -----------------------------------------------------------------------------
 
-fn eth_accounts(_: Params<'_>, _ctx: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
+pub(crate) fn eth_accounts(_: Params<'_>, _ctx: &RpcContext, _: &Extensions) -> Result<JsonValue, StratusError> {
     Ok(json!([]))
 }
 
-fn eth_get_transaction_count(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_get_transaction_count(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getTransactionCount", address = field::Empty, filter = field::Empty).entered();
@@ -1690,7 +1615,7 @@ fn eth_get_transaction_count(params: Params<'_>, ctx: Arc<RpcContext>, ext: Exte
     Ok(hex_num(account.nonce))
 }
 
-fn eth_get_balance(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_get_balance(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getBalance", address = field::Empty, filter = field::Empty).entered();
@@ -1712,7 +1637,7 @@ fn eth_get_balance(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) ->
     Ok(hex_num(account.balance))
 }
 
-fn eth_get_code(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_get_code(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getCode", address = field::Empty, filter = field::Empty).entered();
@@ -1738,7 +1663,12 @@ fn eth_get_code(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Re
 // Subscriptions
 // -----------------------------------------------------------------------------
 
-async fn eth_subscribe(params: Params<'_>, pending: PendingSubscriptionSink, ctx: Arc<RpcContext>, ext: Extensions) -> impl IntoSubscriptionCloseResponse {
+pub(crate) async fn eth_subscribe(
+    params: Params<'_>,
+    pending: PendingSubscriptionSink,
+    ctx: Arc<RpcContext>,
+    ext: Extensions,
+) -> impl IntoSubscriptionCloseResponse {
     // `middleware_enter` created to be used as a parent by `method_span`
     let middleware_enter = ext.enter_middleware_span();
     let method_span = info_span!("rpc::eth_subscribe", subscription = field::Empty, subscription_event = field::Empty);
@@ -1804,7 +1734,7 @@ async fn eth_subscribe(params: Params<'_>, pending: PendingSubscriptionSink, ctx
 // Storage
 // -----------------------------------------------------------------------------
 
-fn eth_get_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
+pub(crate) fn eth_get_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions) -> Result<String, StratusError> {
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
     let _method_enter = info_span!("rpc::eth_getStorageAt", address = field::Empty, index = field::Empty).entered();
@@ -1942,6 +1872,10 @@ mod tests {
             )),
             gas: U256::from(5000),
             gas_used: U256::from(3000),
+            execution_gas_used: None,
+            state_gas_used: None,
+            gas_refund: None,
+            state_gas_refund: None,
             value: None,
             typ: "STATICCALL".to_string(),
             error: None,
@@ -1964,6 +1898,10 @@ mod tests {
             )),
             gas: U256::from(8000),
             gas_used: U256::from(5000),
+            execution_gas_used: None,
+            state_gas_used: None,
+            gas_refund: None,
+            state_gas_refund: None,
             value: None,
             typ: "STATICCALL".to_string(),
             error: None,
@@ -1987,6 +1925,10 @@ mod tests {
             )),
             gas: U256::from(21000),
             gas_used: U256::from(20000),
+            execution_gas_used: None,
+            state_gas_used: None,
+            gas_refund: None,
+            state_gas_refund: None,
             value: None,
             typ: "CALL".to_string(),
             error: None,
@@ -2009,6 +1951,10 @@ mod tests {
             )),
             gas: U256::from(30000),
             gas_used: U256::from(25000),
+            execution_gas_used: None,
+            state_gas_used: None,
+            gas_refund: None,
+            state_gas_refund: None,
             value: None,
             typ: "CALL".to_string(),
             error: None,
@@ -2032,6 +1978,10 @@ mod tests {
             )),
             gas: U256::from(100000),
             gas_used: U256::from(85000),
+            execution_gas_used: None,
+            state_gas_used: None,
+            gas_refund: None,
+            state_gas_refund: None,
             value: None,
             typ: "CALL".to_string(),
             error: None,
@@ -2062,5 +2012,87 @@ mod tests {
         assert!(result_str.contains("transferFrom(address,address,uint256)"));
         assert!(result_str.contains("balanceOf(address)"));
         assert!(result_str.contains("allowance(address,address)"));
+    }
+
+    /// Minimal [`RpcContext`] whose only purpose is carrying the context type required by
+    /// `register_methods`; no handler is ever invoked on it.
+    fn test_rpc_context() -> RpcContext {
+        use crate::eth::executor::ExecutorConfig;
+        use crate::eth::rpc::subscriptions::RpcSubscriptionsConnected;
+
+        let storage = Arc::new(StratusStorage::new_test().expect("test storage"));
+        let miner = Arc::new(Miner::new(Arc::clone(&storage), MinerMode::External));
+        let executor = Arc::new(Executor::new(Arc::clone(&storage), Arc::clone(&miner), ExecutorConfig::default()));
+        let server = Arc::new(Server {
+            storage,
+            executor,
+            miner,
+            importer: Arc::new(RwLock::new(None)),
+            importer_runtime: Arc::new(RwLock::new(None)),
+            exporter_runtime: Arc::new(RwLock::new(None)),
+            app_config: StratusConfig::default(),
+            rpc_config: RpcServerConfig::default(),
+            chain_id: ChainId::from(1u64),
+        });
+        RpcContext {
+            server,
+            client_version: "stratus",
+            subs: Arc::new(RpcSubscriptionsConnected::default()),
+        }
+    }
+
+    /// Every enum variant tagged as a registered method must be present on the module built by
+    /// `register_methods`, and every registered method must have a variant on the enum. The
+    /// transaction submission pair is tagged `RegistrationKind::None` because the middleware
+    /// serves it instead, while `eth_unsubscribe` stays expected because the subscription trio
+    /// registers it as a side effect.
+    #[tokio::test]
+    async fn register_methods_matches_enum() {
+        use stratus_macros::HasRegistrationKind;
+
+        use crate::eth::rpc::rpc_method::RegistrationKind;
+
+        let module = RpcModule::new(test_rpc_context());
+        let module = register_methods(module).expect("register methods");
+
+        let registered: std::collections::HashSet<&'static str> = module.method_names().collect();
+        let expected: std::collections::HashSet<&'static str> = RpcMethod::iter()
+            .filter(|method| match method.registration_kind() {
+                RegistrationKind::None => matches!(method, RpcMethod::EthUnsubscribe),
+                _ => true,
+            })
+            .map(|method| method.as_str())
+            .collect();
+
+        let missing: Vec<&str> = expected.difference(&registered).copied().collect();
+        let unexpected: Vec<&str> = registered.difference(&expected).copied().collect();
+
+        assert!(missing.is_empty(), "enum variants missing from the module: {missing:?}");
+        assert!(unexpected.is_empty(), "module methods missing from the enum: {unexpected:?}");
+    }
+
+    /// The jsonrpsee callback flavor installed by `RpcMethod::register` must match the
+    /// `RegistrationKind` declared on each variant. The `eth_unsubscribe` variant keeps the
+    /// `None` kind, but the subscription trio still registers it as the unsubscribe half.
+    #[tokio::test]
+    async fn registration_kind_matches_module_flavor() {
+        use jsonrpsee::MethodCallback;
+        use stratus_macros::HasRegistrationKind;
+
+        use crate::eth::rpc::rpc_method::RegistrationKind;
+
+        let module = register_methods(RpcModule::new(test_rpc_context())).expect("register methods");
+        let methods: jsonrpsee::Methods = module.into();
+
+        for method in RpcMethod::iter() {
+            match (method.registration_kind(), methods.method(method.as_str())) {
+                (RegistrationKind::None, None) => {}
+                (RegistrationKind::None, Some(MethodCallback::Unsubscription(_))) => {}
+                (RegistrationKind::Sync(_), Some(MethodCallback::Sync(_))) => {}
+                (RegistrationKind::Async(_) | RegistrationKind::Blocking(_), Some(MethodCallback::Async(_))) => {}
+                (RegistrationKind::Subscription, Some(MethodCallback::Subscription(_)) | Some(MethodCallback::Unsubscription(_))) => {}
+                (_, _) => panic!("flavor mismatch for {}", method),
+            }
+        }
     }
 }

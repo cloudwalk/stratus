@@ -3,7 +3,6 @@ use stratus_macros::ErrorCode;
 use crate::eth::executor::TransactionExecutionInput;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::types::BlockNumber;
-use crate::eth::types::ErrorCode;
 
 #[derive(Debug, thiserror::Error, strum::EnumProperty, strum::IntoStaticStr, ErrorCode)]
 #[major_error_code = 3000]
