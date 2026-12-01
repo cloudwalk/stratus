@@ -237,11 +237,13 @@ export async function send(method: string, params: any[] = []): Promise<any> {
 }
 
 // Sends an RPC request to the blockchain with retry logic, returning its result field.
+// `send` yields `undefined` when the node answers with a JSON-RPC error, so both thrown
+// connection errors and undefined/null results are retried.
 export async function sendWithRetry(methodName: string, params: any[], maxAttempts = 5, delay = 2000) {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
             const result = await send(methodName, params);
-            if (result !== null) {
+            if (result != null) {
                 return result;
             }
             if (attempt < maxAttempts) {
@@ -255,7 +257,7 @@ export async function sendWithRetry(methodName: string, params: any[], maxAttemp
             }
         }
     }
-    throw new Error(`Failed to get a non-null response from ${methodName} after ${maxAttempts} attempts.`);
+    throw new Error(`Failed to get a valid response from ${methodName} after ${maxAttempts} attempts.`);
 }
 
 // Converts a number to Blockchain hex representation (prefixed with 0x).
