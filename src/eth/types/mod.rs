@@ -8,7 +8,6 @@ pub use block::BlockHeader;
 pub use block::BlockInfo;
 pub use block::PendingBlock;
 pub use error::DecodeInputError;
-pub use error::ErrorCode;
 pub use error::StateError;
 pub use error::StratusError;
 pub use error::UnexpectedError;

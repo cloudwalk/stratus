@@ -1,7 +1,5 @@
 use stratus_macros::ErrorCode;
 
-use crate::eth::types::ErrorCode;
-
 #[derive(Debug, thiserror::Error, strum::EnumProperty, strum::IntoStaticStr, ErrorCode)]
 #[major_error_code = 4000]
 pub enum ImporterError {
