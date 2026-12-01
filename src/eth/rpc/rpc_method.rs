@@ -89,19 +89,14 @@ use crate::eth::rpc::server::stratus_version;
 use crate::eth::rpc::server::web3_client_version;
 
 /// Every RPC method handled by the Stratus JSON-RPC server.
-///
-/// Registration loops over all variants of this enum ([`RpcMethod::register`]) and the derive
-/// enforces a `#[kind]` tag for each one, so a new variant cannot be introduced without being
-/// registered (or explicitly marked as a skip). The wire name, the registration kind, and the
-/// handler fn are declared once, on the variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, IntoStaticStr, Display, RegistrationKind)]
 pub enum RpcMethod {
     // middleware-intercepted methods
     #[strum(serialize = "eth_sendRawTransaction")]
-    #[kind(RegistrationKind::Middleware)]
+    #[kind(RegistrationKind::None)]
     EthSendRawTransaction,
     #[strum(serialize = "stratus_sendRawTransactionAndGetReceipt")]
-    #[kind(RegistrationKind::Middleware)]
+    #[kind(RegistrationKind::None)]
     StratusSendRawTransactionAndGetReceipt,
 
     // stratus health
@@ -328,43 +323,43 @@ pub enum RpcMethod {
     #[kind(RegistrationKind::Subscription)]
     EthSubscribe,
     #[strum(serialize = "eth_unsubscribe")]
-    #[kind(RegistrationKind::Subscription)]
+    #[kind(RegistrationKind::None)]
     EthUnsubscribe,
+    #[strum(serialize = "eth_subscription")]
+    #[kind(RegistrationKind::None)]
+    EthSubscription,
 }
 
 /// Runs the jsonrpsee registration call for the concrete handler fn captured in the tag.
-pub type HandlerRegistration = Box<dyn Fn(&mut RpcModule<RpcContext>, RpcMethod) -> anyhow::Result<()> + Send + Sync + 'static>;
+pub type CallbackRegistration = Box<dyn Fn(&mut RpcModule<RpcContext>, RpcMethod) -> anyhow::Result<()> + Send + Sync + 'static>;
 
 /// How a method is served and registered on the jsonrpsee module.
 ///
-/// Each [`RpcMethod`] variant declares one of these in its `#[kind]` tag, and the tag carries
-/// the handler fn alongside it, so the registration flavor and the handler live in a single
-/// place.
+/// Each [`RpcMethod`] variant declares one of these in its `#[kind]` tag
 pub enum RegistrationKind {
     /// Served inline on the async runtime through [`RpcModule::register_method`].
-    Sync(HandlerRegistration),
+    Sync(CallbackRegistration),
     /// Served as an async future through [`RpcModule::register_async_method`].
-    Async(HandlerRegistration),
+    Async(CallbackRegistration),
     /// Served on the dedicated blocking pool through [`RpcModule::register_blocking_method`].
-    Blocking(HandlerRegistration),
-    /// Intercepted by the RPC middleware and dispatched to the dedicated blocking pool, so it
-    /// is never registered on the module.
-    Middleware,
+    Blocking(CallbackRegistration),
+    /// Registered by some other path (eg. middleware/subscription pair)
+    None,
     /// Registered as a jsonrpsee subscription pair instead of a plain method.
     Subscription,
 }
 
 impl RegistrationKind {
-    /// Registers `handler` as a synchronous method.
-    pub fn sync_handler<R, F>(handler: F) -> Self
+    /// Registers `callback` as a synchronous method.
+    pub fn sync_handler<R, F>(callback: F) -> Self
     where
         R: IntoResponse + 'static,
         F: Fn(Params, &RpcContext, &Extensions) -> R + Copy + Send + Sync + 'static,
     {
-        Self::Sync(Box::new(move |module, method| module.register(method, handler)))
+        Self::Sync(Box::new(move |module, method| module.register(method, callback)))
     }
 
-    /// Registers `handler` as an async method.
+    /// Registers `callback` as an async method.
     pub fn async_handler<R, Fun, Fut>(handler: Fun) -> Self
     where
         R: IntoResponse + 'static,
@@ -374,7 +369,7 @@ impl RegistrationKind {
         Self::Async(Box::new(move |module, method| module.register_async(method, handler)))
     }
 
-    /// Registers `handler` as a blocking method.
+    /// Registers `callback` as a blocking method.
     pub fn blocking_handler<R, F>(handler: F) -> Self
     where
         R: IntoResponse + 'static,
@@ -390,33 +385,15 @@ impl RpcMethod {
         self.into()
     }
 
-    /// Registers this method's handler on the module, dispatching to the jsonrpsee flavor its
-    /// [`RegistrationKind`] declares.
-    ///
-    /// The subscription pair is pinned by name because `eth_subscribe` also registers
-    /// `eth_unsubscribe` as a side effect, and any other variant tagged as a subscription is
-    /// rejected. The middleware-intercepted transaction submission pair is a no-op: the
-    /// middleware dispatches it instead of the module.
+    /// Registers this method's callback on the module
     pub fn register(self, module: &mut RpcModule<RpcContext>) -> anyhow::Result<()> {
-        match self {
-            RpcMethod::EthSubscribe => {
-                module.register_subscription(
-                    RpcMethod::EthSubscribe.as_str(),
-                    "eth_subscription",
-                    RpcMethod::EthUnsubscribe.as_str(),
-                    eth_subscribe,
-                )?;
+        match self.registration_kind() {
+            RegistrationKind::Sync(register) | RegistrationKind::Async(register) | RegistrationKind::Blocking(register) => register(module, self)?,
+            RegistrationKind::None => {}
+            RegistrationKind::Subscription => {
+                module.register_subscription(&RpcMethod::EthSubscribe, &RpcMethod::EthSubscription, &RpcMethod::EthUnsubscribe, eth_subscribe)?;
             }
-            RpcMethod::EthUnsubscribe => {}
-            method => match method.registration_kind() {
-                RegistrationKind::Sync(handler) | RegistrationKind::Async(handler) | RegistrationKind::Blocking(handler) => handler(module, method)?,
-                RegistrationKind::Middleware => {}
-                RegistrationKind::Subscription => {
-                    anyhow::bail!("subscription method must be pinned in `register`: {}", method.as_str())
-                }
-            },
         }
-
         Ok(())
     }
 }

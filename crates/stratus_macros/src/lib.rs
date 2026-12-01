@@ -3,9 +3,8 @@
 /// Maps each variant of a tagged enum to the value of its `#[kind(...)]` attribute, implemented
 /// by the `RegistrationKind` derive.
 ///
-/// The `Kind` associated type is the path prefix shared by every tag value, so a tag like
-/// `RegistrationKind::Sync(handler)` declares `Kind = RegistrationKind` while leaving the kind
-/// type itself to the consumer.
+/// The `Kind` associated type is `RegistrationKind`, resolved in the crate where the derive is
+/// applied.
 pub trait HasRegistrationKind {
     type Kind;
 
