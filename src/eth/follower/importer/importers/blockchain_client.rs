@@ -18,11 +18,14 @@ use tokio::sync::RwLockReadGuard;
 
 use crate::GlobalState;
 use crate::alias::AlloyBytes;
+use crate::alias::AlloyReceipt;
 use crate::alias::AlloyTransaction;
 use crate::alias::JsonValue;
 use crate::eth::executor::AccessListOutput;
 use crate::eth::executor::ExecutorError;
+use crate::eth::rpc::RpcMethod;
 use crate::eth::rpc::pagination;
+use crate::eth::rpc::pagination::ResponseFormat;
 use crate::eth::storage::permanent::rocks::types::BlockChangesRocksdb;
 use crate::eth::storage::permanent::rocks::types::BlockRocksdb;
 use crate::eth::types::Address;
@@ -37,6 +40,23 @@ use crate::ext::DisplayExt;
 use crate::ext::to_json_value;
 use crate::infra::tracing::TracingExt;
 use crate::log_and_err;
+
+/// Leader response for `stratus_getBlockAndReceipts`, in either wire format.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum BlockAndReceiptsResponse {
+    Alloy(Box<ExternalBlockWithReceipts>),
+    Stratus(Box<BlockRocksdb>),
+}
+
+impl std::fmt::Debug for BlockAndReceiptsResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BlockAndReceiptsResponse::Alloy(_) => write!(f, "BlockAndReceiptsResponse::Alloy(..)"),
+            BlockAndReceiptsResponse::Stratus(_) => write!(f, "BlockAndReceiptsResponse::Stratus(..)"),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct BlockchainClient {
@@ -168,7 +188,7 @@ impl BlockchainClient {
     pub async fn fetch_listening(&self) -> anyhow::Result<()> {
         tracing::debug!("fetching listening status");
 
-        let result = self.http.request::<bool, _>("net_listening", [(); 0]).await;
+        let result = self.http.request::<bool, _>(&RpcMethod::NetListening, [(); 0]).await;
         match result {
             Ok(_) => Ok(()),
             Err(e) => log_and_err!(reason = e, "failed to fetch listening status"),
@@ -179,7 +199,7 @@ impl BlockchainClient {
     pub async fn fetch_block_number(&self) -> anyhow::Result<BlockNumber> {
         tracing::debug!("fetching block number");
 
-        let result = self.http.request::<BlockNumber, _>("eth_blockNumber", [(); 0]).await;
+        let result = self.http.request::<BlockNumber, _>(&RpcMethod::EthBlockNumber, [(); 0]).await;
 
         match result {
             Ok(number) => Ok(number),
@@ -192,23 +212,36 @@ impl BlockchainClient {
     /// Sends the pagination capability parameter so a pagination-aware leader can split
     /// responses that do not fit in a single message (see `eth::rpc::pagination`). Old leaders
     /// ignore the extra parameter and answer normally, which is handled transparently.
-    async fn request_importer_data<T: serde::de::DeserializeOwned>(&self, method: &'static str, block_number: BlockNumber) -> anyhow::Result<Option<T>> {
-        let Some(full) = self.fetch_serialized_response(method, block_number).await? else {
+    async fn request_importer_data<T: serde::de::DeserializeOwned>(
+        &self,
+        method: RpcMethod,
+        block_number: BlockNumber,
+        format: Option<ResponseFormat>,
+    ) -> anyhow::Result<Option<T>> {
+        let Some(full) = self.fetch_serialized_response(method, block_number, format).await? else {
             return Ok(None); // block not available yet
         };
-        let value = serde_json::from_str(full.get()).with_context(|| format!("failed to deserialize importer data from {method}"))?;
+        let value = match serde_json::from_str::<T>(full.get()) {
+            Ok(value) => value,
+            Err(e) => return Err(e).with_context(|| format!("failed to deserialize importer data from {method}")),
+        };
         Ok(Some(value))
     }
 
     /// Fetches the full serialized response for an importer method, reassembling pagination chunks.
-    async fn fetch_serialized_response(&self, method: &'static str, block_number: BlockNumber) -> anyhow::Result<Option<Box<RawValue>>> {
-        tracing::debug!(%block_number, method, "fetching importer data");
+    async fn fetch_serialized_response(
+        &self,
+        method: RpcMethod,
+        block_number: BlockNumber,
+        format: Option<ResponseFormat>,
+    ) -> anyhow::Result<Option<Box<RawValue>>> {
+        tracing::debug!(%block_number, method = %method, "fetching importer data");
 
         let number = to_json_value(block_number);
 
         // first request from offset zero
-        let params = [number.clone(), pagination::request_params(0)];
-        let result = self.http.request::<Option<Box<RawValue>>, _>(method, params).await;
+        let params = [number.clone(), pagination::request_params(0, format)];
+        let result = self.http.request::<Option<Box<RawValue>>, _>(&method, params).await;
         let raw = match result {
             Ok(Some(raw)) => raw,
             Ok(None) => return Ok(None), // block not available yet
@@ -226,7 +259,7 @@ impl BlockchainClient {
             tracing::error!(
                 total = first_envelope.total,
                 cap = pagination::MAX_REASSEMBLY_TOTAL,
-                method,
+                method = %method,
                 "paginated response total exceeds the reassembly cap"
             );
             anyhow::bail!(
@@ -236,7 +269,7 @@ impl BlockchainClient {
             );
         }
         let mut reassembler = pagination::Reassembler::new(first_envelope.total);
-        tracing::info!(%block_number, method, total = first_envelope.total, "fetching paginated importer data");
+        tracing::info!(%block_number, method = %method, total = first_envelope.total, "fetching paginated importer data");
         let mut envelope = first_envelope;
         loop {
             if reassembler.push(envelope)? {
@@ -244,8 +277,8 @@ impl BlockchainClient {
             }
 
             // next chunk from the current offset
-            let params = [number.clone(), pagination::request_params(reassembler.next_offset())];
-            let result = self.http.request::<Box<RawValue>, _>(method, params).await;
+            let params = [number.clone(), pagination::request_params(reassembler.next_offset(), format)];
+            let result = self.http.request::<Box<RawValue>, _>(&method, params).await;
             let raw = match result {
                 Ok(raw) => raw,
                 Err(e) => return log_and_err!(reason = e, "failed to fetch importer data chunk"),
@@ -263,11 +296,14 @@ impl BlockchainClient {
     }
 
     /// Fetches a block by number with receipts.
-    pub async fn fetch_block_and_receipts(&self, block_number: BlockNumber) -> anyhow::Result<Option<ExternalBlockWithReceipts>> {
+    pub async fn fetch_block_and_receipts(&self, block_number: BlockNumber) -> anyhow::Result<Option<BlockAndReceiptsResponse>> {
         tracing::debug!(%block_number, "fetching block");
 
-        match self.request_importer_data("stratus_getBlockAndReceipts", block_number).await {
-            Ok(block) => Ok(block),
+        match self
+            .request_importer_data::<BlockAndReceiptsResponse>(RpcMethod::StratusGetBlockAndReceipts, block_number, Some(ResponseFormat::Stratus))
+            .await
+        {
+            Ok(response) => Ok(response),
             Err(e) => log_and_err!(reason = e, "failed to fetch block with receipts"),
         }
     }
@@ -276,7 +312,7 @@ impl BlockchainClient {
     pub async fn fetch_block_with_changes(&self, block_number: BlockNumber) -> anyhow::Result<Option<(BlockRocksdb, BlockChangesRocksdb)>> {
         tracing::debug!(%block_number, "fetching block with changes");
 
-        match self.request_importer_data("stratus_getBlockWithChanges", block_number).await {
+        match self.request_importer_data(RpcMethod::StratusGetBlockWithChanges, block_number, None).await {
             Ok(block) => Ok(block),
             Err(e) => log_and_err!(reason = e, "failed to fetch block with changes"),
         }
@@ -289,7 +325,7 @@ impl BlockchainClient {
         let number = to_json_value(block_number);
         let result = self
             .http
-            .request::<Option<ExternalBlock>, _>("eth_getBlockByNumber", [number, JsonValue::Bool(true)])
+            .request::<Option<ExternalBlock>, _>(&RpcMethod::EthGetBlockByNumber, [number, JsonValue::Bool(true)])
             .await;
 
         match result {
@@ -303,7 +339,10 @@ impl BlockchainClient {
         tracing::debug!(%tx_hash, "fetching transaction");
 
         let hash = to_json_value(tx_hash);
-        let result = self.http.request::<Option<AlloyTransaction>, _>("eth_getTransactionByHash", [hash]).await;
+        let result = self
+            .http
+            .request::<Option<AlloyTransaction>, _>(&RpcMethod::EthGetTransactionByHash, [hash])
+            .await;
 
         match result {
             Ok(tx) => Ok(tx),
@@ -316,7 +355,10 @@ impl BlockchainClient {
         tracing::debug!(%tx_hash, "fetching transaction receipt");
 
         let hash = to_json_value(tx_hash);
-        let result = self.http.request::<Option<ExternalReceipt>, _>("eth_getTransactionReceipt", [hash]).await;
+        let result = self
+            .http
+            .request::<Option<ExternalReceipt>, _>(&RpcMethod::EthGetTransactionReceipt, [hash])
+            .await;
 
         match result {
             Ok(receipt) => Ok(receipt),
@@ -330,7 +372,7 @@ impl BlockchainClient {
 
         let address = to_json_value(address);
         let number = to_json_value(block_number);
-        let result = self.http.request::<Wei, _>("eth_getBalance", [address, number]).await;
+        let result = self.http.request::<Wei, _>(&RpcMethod::EthGetBalance, [address, number]).await;
 
         match result {
             Ok(receipt) => Ok(receipt),
@@ -349,13 +391,32 @@ impl BlockchainClient {
     pub async fn send_raw_transaction_to_leader(&self, tx: AlloyBytes, access_list: Option<AccessListOutput>) -> Result<Hash, StratusError> {
         let tx = to_json_value(tx);
         let access_list = to_json_value(access_list);
-        let result = self.http.request::<Hash, _>("eth_sendRawTransaction", [tx, access_list]).await;
+        let result = self.http.request::<Hash, _>(&RpcMethod::EthSendRawTransaction, [tx, access_list]).await;
 
         match result {
             Ok(hash) => Ok(hash),
             Err(ClientError::Call(response)) => Err(ExecutorError::LeaderFailed(response.into_owned()).into()),
             Err(e) => {
                 tracing::error!(reason = ?e, "failed to send raw transaction to leader");
+                Err(ExecutorError::ForwardToLeaderFailed.into())
+            }
+        }
+    }
+
+    /// Forwards a transaction to the leader and returns its execution receipt.
+    pub async fn send_raw_transaction_and_get_receipt(&self, tx: AlloyBytes, access_list: Option<AccessListOutput>) -> Result<AlloyReceipt, StratusError> {
+        let tx = to_json_value(tx);
+        let access_list = to_json_value(access_list);
+        let result = self
+            .http
+            .request::<AlloyReceipt, _>(&RpcMethod::StratusSendRawTransactionAndGetReceipt, [tx, access_list])
+            .await;
+
+        match result {
+            Ok(receipt) => Ok(receipt),
+            Err(ClientError::Call(response)) => Err(ExecutorError::LeaderFailed(response.into_owned()).into()),
+            Err(e) => {
+                tracing::error!(reason = ?e, "failed to send raw transaction to leader for execution receipt");
                 Err(ExecutorError::ForwardToLeaderFailed.into())
             }
         }
@@ -377,7 +438,7 @@ impl BlockchainClient {
 
             let ws_read = self.require_ws().await?;
             let result = ws_read
-                .subscribe::<ExternalBlock, _>("eth_subscribe", [JsonValue::String("newHeads".to_owned())], "eth_unsubscribe")
+                .subscribe::<ExternalBlock, _>(&RpcMethod::EthSubscribe, [JsonValue::String("newHeads".to_owned())], &RpcMethod::EthUnsubscribe)
                 .await;
 
             match result {
@@ -411,12 +472,7 @@ impl BlockchainClient {
 
 #[cfg(test)]
 impl BlockchainClient {
-    /// Test-only constructor that builds an HTTP-only client without performing the health check.
-    ///
-    /// Intended for tests that need a `BlockchainClient` to satisfy a struct field (e.g. a fetcher's
-    /// `chain`) but only exercise code paths that never issue real RPC calls (such as
-    /// `BlockWithChangesFetcher::post_process`, which only converts already-fetched data).
-    #[cfg(test)]
+    /// Builds a client for tests that configure their own RPC server.
     pub(crate) fn new_without_health_check(http_url: &str) -> anyhow::Result<Self> {
         let timeout = Duration::from_secs(1);
         let http = Self::build_http_client(http_url, timeout)?;
