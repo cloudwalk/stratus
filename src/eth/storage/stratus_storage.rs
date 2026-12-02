@@ -107,6 +107,13 @@ impl StratusStorage {
         Ok(this)
     }
 
+    /// Stops the permanent storage background tasks, flushes RocksDB and waits for its background compactions.
+    pub async fn shutdown(&self) {
+        tracing::info!("shutting down storage");
+        self.perm.shutdown().await;
+        tracing::info!("storage shut down");
+    }
+
     /// Returns whether the genesis block exists
     pub fn has_genesis(&self) -> Result<bool, StorageError> {
         self.perm.has_genesis()
@@ -409,9 +416,7 @@ impl StratusStorage {
             }
         };
 
-        self.temp
-            .read_pending_execution(tx_hash)
-            .map_or_else(read_perm, |tx| Ok(Some(TransactionStage::Pending(tx))))
+        self.temp.read_transaction(tx_hash).map_or_else(read_perm, |tx| Ok(Some(tx)))
     }
 
     pub fn read_logs(&self, filter: &LogFilter) -> Result<Vec<LogMessage>, StorageError> {
