@@ -1,7 +1,7 @@
 import { expect } from "chai";
 import { ContractTransactionReceipt, Result } from "ethers";
 
-import { deployTestEvmInput } from "../helpers/rpc";
+import { deployTestEvmInput, sendEvmMine } from "../helpers/rpc";
 
 // This test needs to be ran with stratus on a very fast block production rate (around 10ms is fast enough)
 describe("Evm Input", function () {
@@ -19,6 +19,8 @@ describe("Evm Input", function () {
 
         let receipt = (await tx.wait()) as ContractTransactionReceipt;
         console.log("Heavy computation receipt");
+
+        await sendEvmMine();
 
         const event = receipt.logs[0];
         const logs = contract.interface.parseLog({

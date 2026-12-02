@@ -8,6 +8,7 @@ import {
     sendWithRetry,
     updateProviderUrl,
     waitForFollowerToSyncWithLeader,
+    waitForHealthy,
     waitForLeaderToBeAhead,
 } from "./helpers/rpc";
 
@@ -17,8 +18,7 @@ describe("Leader & Follower importer integration test", function () {
         const leaderNode = await sendWithRetry("stratus_state", []);
         expect(leaderNode.is_leader).to.equal(true);
         expect(leaderNode.is_importer_shutdown).to.equal(true);
-        const leaderHealth = await sendWithRetry("stratus_health", []);
-        expect(leaderHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     it("Validate initial Follower state and health", async function () {
@@ -26,8 +26,7 @@ describe("Leader & Follower importer integration test", function () {
         const followerNode = await sendWithRetry("stratus_state", []);
         expect(followerNode.is_leader).to.equal(false);
         expect(followerNode.is_importer_shutdown).to.equal(false);
-        const followerHealth = await sendWithRetry("stratus_health", []);
-        expect(followerHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     it("Shutdown command to Leader should fail", async function () {
