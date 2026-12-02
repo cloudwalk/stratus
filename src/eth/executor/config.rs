@@ -172,3 +172,80 @@ impl ExecutorConfig {
         Arc::new(executor)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn test_config(args: &[&str]) -> ExecutorConfig {
+        let mut arguments = vec!["stratus", "--executor-chain-id", "1"];
+        arguments.extend_from_slice(args);
+        ExecutorConfig::parse_from(arguments)
+    }
+
+    #[test]
+    fn test_pool_config_resolves_defaults() {
+        let pool = test_config(&[]).pool;
+        assert_eq!(pool.evm_workers, 150);
+        assert_eq!(pool.call_present_limit(), 50);
+        assert_eq!(pool.call_past_limit, 50);
+        assert_eq!(pool.inspector_limit, 50);
+        assert_eq!(pool.evm_busy_threshold, 80);
+        assert_eq!(pool.relaxed_limit(), 120);
+        assert!(pool.validate().is_empty());
+    }
+
+    #[test]
+    fn test_pool_config_explicit_call_present_limit() {
+        let pool = test_config(&[
+            "--executor-evm-workers",
+            "200",
+            "--executor-call-present-limit",
+            "120",
+            "--executor-call-past-limit",
+            "20",
+            "--executor-inspector-limit",
+            "30",
+        ])
+        .pool;
+        assert_eq!(pool.evm_workers, 200);
+        assert_eq!(pool.call_present_limit(), 120);
+        assert_eq!(pool.call_past_limit, 20);
+        assert_eq!(pool.inspector_limit, 30);
+    }
+
+    #[test]
+    fn test_pool_config_call_present_uses_remaining_capacity() {
+        let pool = test_config(&["--executor-evm-workers", "200"]).pool;
+        assert_eq!(pool.call_present_limit(), 200 - 50 - 50);
+    }
+
+    #[test]
+    fn test_pool_config_warns_on_limits_exceeding_workers() {
+        let pool = test_config(&["--executor-evm-workers", "100", "--executor-call-present-limit", "60"]).pool;
+        assert!(!pool.validate().is_empty());
+    }
+
+    #[test]
+    fn test_pool_config_zero_threshold_is_strict() {
+        let pool = test_config(&["--executor-evm-busy-threshold", "0"]).pool;
+        assert_eq!(pool.relaxed_limit(), 0);
+    }
+
+    #[test]
+    fn test_pool_config_rejects_out_of_range_values() {
+        let cases = [
+            vec!["--executor-evm-workers", "0"],
+            vec!["--executor-call-past-limit", "0"],
+            vec!["--executor-evm-busy-threshold", "101"],
+        ];
+        for case in cases {
+            let mut arguments = vec!["stratus", "--executor-chain-id", "1"];
+            arguments.extend(case.iter().copied());
+            let result = ExecutorConfig::try_parse_from(arguments);
+            assert!(result.is_err(), "must reject {case:?}");
+        }
+    }
+}
