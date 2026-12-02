@@ -2,20 +2,18 @@ import { expect } from "chai";
 import { ethers } from "hardhat";
 
 import { consumeMessages, disconnectKafkaConsumer, initializeKafkaConsumer, subscribeToTopic } from "./helpers/kafka";
-import { configureBRLC, deployBRLC, deployer, sendWithRetry, setDeployer, updateProviderUrl } from "./helpers/rpc";
+import { configureBRLC, deployBRLC, deployer, setDeployer, updateProviderUrl, waitForHealthy } from "./helpers/rpc";
 import { GAS_LIMIT_OVERRIDE, brlcToken } from "./helpers/rpc";
 
 describe("Leader & Follower Kafka integration test", function () {
     it("Validate initial Leader state and health", async function () {
         updateProviderUrl("stratus");
-        const leaderHealth = await sendWithRetry("stratus_health", []);
-        expect(leaderHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     it("Validate initial Follower state and health", async function () {
         updateProviderUrl("stratus-follower");
-        const followerHealth = await sendWithRetry("stratus_health", []);
-        expect(followerHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     describe("Deploy and configure BRLC contract", function () {
