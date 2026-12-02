@@ -7,6 +7,7 @@ import {
     sendWithRetry,
     updateProviderUrl,
     waitForFollowerToSyncWithLeader,
+    waitForHealthy,
 } from "./helpers/rpc";
 
 describe("Miner mode change integration test", function () {
@@ -17,8 +18,7 @@ describe("Miner mode change integration test", function () {
         expect(leaderNode.miner_paused).to.equal(false);
         expect(leaderNode.is_interval_miner_running).to.equal(true);
         expect(leaderNode.transactions_enabled).to.equal(true);
-        const leaderHealth = await sendWithRetry("stratus_health", []);
-        expect(leaderHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     it("Validate initial Follower state and health", async function () {
@@ -28,8 +28,7 @@ describe("Miner mode change integration test", function () {
         expect(followerNode.miner_paused).to.equal(false);
         expect(followerNode.is_interval_miner_running).to.equal(false);
         expect(followerNode.transactions_enabled).to.equal(true);
-        const followerHealth = await sendWithRetry("stratus_health", []);
-        expect(followerHealth).to.equal(true);
+        await waitForHealthy();
     });
 
     it("Miner change to External on Leader should fail because transactions are enabled", async function () {

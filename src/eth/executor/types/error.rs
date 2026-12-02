@@ -5,7 +5,6 @@ use stratus_macros::ErrorCode;
 use crate::eth::executor::RevertReason;
 use crate::eth::types::Address;
 use crate::eth::types::Bytes;
-use crate::eth::types::ErrorCode;
 use crate::eth::types::Nonce;
 use crate::eth::types::StratusError;
 
