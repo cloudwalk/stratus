@@ -1,7 +1,11 @@
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 
 use alloy_rpc_types_trace::geth::GethTrace;
+use anyhow::anyhow;
 use stratus_metrics as metrics;
+use tracing::Span;
 
 use crate::GlobalState;
 use crate::eth::executor::ExecutionMetrics;
@@ -11,12 +15,12 @@ use crate::eth::executor::evm::Evm;
 use crate::eth::executor::evm::EvmKind;
 use crate::eth::executor::evm::RevmResultAndState;
 use crate::eth::executor::evm::types::CallExecutionInput;
+use crate::eth::executor::evm::types::EvmInput;
 use crate::eth::executor::evm::types::InspectorInput;
 use crate::eth::executor::pool_admission::PoolAdmission;
-use crate::eth::executor::types::ExecutionTask;
-use crate::eth::executor::types::InspectionTask;
-use crate::eth::executor::types::PoolTask;
+use crate::eth::executor::pool_admission::PoolPermit;
 use crate::eth::storage::StratusStorage;
+use crate::eth::types::StateError;
 use crate::eth::types::StratusError;
 use crate::eth::types::UnexpectedError;
 use crate::ext::spawn_thread;
@@ -65,7 +69,7 @@ impl EvmWorkerPool {
     {
         let (execution_tx, execution_rx) = oneshot::channel::<Result<(RevmResultAndState, ExecutionMetrics), StratusError>>();
 
-        let task = PoolTask::call(ExecutionTask::new(input, execution_tx), &self.admission)?;
+        let task = self.call_task(ExecutionTask::new(input, execution_tx))?;
         self.tx.send(task)?;
 
         match execution_rx.recv() {
@@ -80,12 +84,32 @@ impl EvmWorkerPool {
     /// Executes a transaction inspection (debug_traceTransaction).
     pub fn inspect(&self, input: InspectorInput) -> Result<GethTrace, StratusError> {
         let (inspector_tx, inspector_rx) = oneshot::channel::<Result<GethTrace, StratusError>>();
-        let task = PoolTask::inspect(InspectionTask::new(input, inspector_tx), &self.admission)?;
+        let task = self.inspect_task(InspectionTask::new(input, inspector_tx))?;
         let _ = self.tx.send(task);
         match inspector_rx.recv() {
             Ok(result) => result,
             Err(_) => Err(UnexpectedError::ChannelClosed { channel: "evm" }.into()),
         }
+    }
+
+    /// Creates a call task, acquiring an admission slot for it. Fails when the pool is shutting down.
+    fn call_task(&self, task: ExecutionTask<CallExecutionInput>) -> Result<PoolTask, StateError> {
+        let permit = self.admission.acquire(task.input.evm_kind())?;
+        Ok(PoolTask {
+            span: Span::current(),
+            permit,
+            task: PoolTaskKind::Call(task),
+        })
+    }
+
+    /// Creates an inspection task, acquiring an admission slot for it. Fails when the pool is shutting down.
+    fn inspect_task(&self, task: InspectionTask) -> Result<PoolTask, StateError> {
+        let permit = self.admission.acquire(EvmKind::Inspect)?;
+        Ok(PoolTask {
+            span: Span::current(),
+            permit,
+            task: PoolTaskKind::Inspect(task),
+        })
     }
 
     /// Function executed by the unified EVM pool worker threads.
@@ -103,6 +127,61 @@ impl EvmWorkerPool {
             }
         }
         warn_task_tx_closed(task_name);
+    }
+}
+
+#[derive(derive_new::new)]
+struct ExecutionTask<Input: EvmInput> {
+    input: Input,
+    response_tx: oneshot::Sender<Result<(RevmResultAndState, ExecutionMetrics), StratusError>>,
+}
+
+#[derive(derive_new::new)]
+struct InspectionTask {
+    input: InspectorInput,
+    response_tx: oneshot::Sender<Result<GethTrace, StratusError>>,
+}
+
+/// A task for the unified EVM pool.
+struct PoolTask {
+    span: Span,
+    permit: PoolPermit,
+    task: PoolTaskKind,
+}
+
+enum PoolTaskKind {
+    Call(ExecutionTask<CallExecutionInput>),
+    Inspect(InspectionTask),
+}
+
+impl PoolTask {
+    /// Executes the task on the EVM. The admission slot is released when the task finishes.
+    fn execute(self, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
+        let Self { span, permit, task } = self;
+        let _enter = span.enter();
+        let _busy = permit.evm_kind().mark_executor_pool_busy();
+
+        catch_unwind(AssertUnwindSafe(move || match task {
+            PoolTaskKind::Call(task) => task.execute(evm),
+            PoolTaskKind::Inspect(task) => task.execute(evm),
+        }))
+        .map_err(|err| ExecutorError::Panic { err: anyhow!("{err:?}") }.into())
+    }
+}
+
+impl<Input: EvmInput> ExecutionTask<Input> {
+    fn execute(self, evm: &mut Evm) {
+        if let Err(e) = self.response_tx.send(evm.execute(self.input)) {
+            tracing::error!(reason = ?e, "failed to send evm task execution result");
+        }
+    }
+}
+
+impl InspectionTask {
+    fn execute(self, evm: &mut Evm) {
+        if let Err(e) = self.response_tx.send(evm.inspect(self.input)) {
+            tracing::error!(reason = ?e, "failed to send evm task execution result");
+        }
     }
 }
 
