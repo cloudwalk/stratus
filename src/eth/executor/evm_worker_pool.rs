@@ -34,11 +34,11 @@ pub struct EvmWorkerPool {
 impl EvmWorkerPool {
     /// Spawns the unified EVM pool workers.
     pub fn spawn(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
-        let pool = config.pool;
+        let pool_config = config.pool;
         let (tx, rx) = crossbeam_channel::bounded::<PoolTask>(TASK_QUEUE_CAPACITY);
-        let admission = Arc::new(PoolAdmission::new(pool));
+        let admission = Arc::new(PoolAdmission::new(pool_config));
 
-        for worker_index in 1..=pool.evm_workers {
+        for worker_index in 1..=pool_config.evm_workers {
             let task_name = format!("evm-pool-{worker_index}");
             let worker_storage = Arc::clone(&storage);
             let worker_config = *config;
@@ -53,7 +53,7 @@ impl EvmWorkerPool {
         for kind in [EvmKind::CallPresent, EvmKind::CallPast, EvmKind::Inspect] {
             metrics::set_executor_workers_busy(0, kind);
         }
-        metrics::set_executor_workers_total(pool.evm_workers as u64);
+        metrics::set_executor_workers_total(pool_config.evm_workers as u64);
 
         Self { tx, admission }
     }
