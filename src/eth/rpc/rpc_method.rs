@@ -46,6 +46,8 @@ use crate::eth::rpc::server::evm_mine;
 use crate::eth::rpc::server::evm_set_next_block_timestamp;
 use crate::eth::rpc::server::net_listening;
 use crate::eth::rpc::server::net_version;
+use crate::eth::rpc::server::send_raw_transaction;
+use crate::eth::rpc::server::send_raw_transaction_and_get_receipt;
 use crate::eth::rpc::server::stratus_access_list;
 use crate::eth::rpc::server::stratus_block_client;
 use crate::eth::rpc::server::stratus_call;
@@ -92,14 +94,6 @@ use crate::eth::rpc::server::web3_client_version;
 /// Every RPC method handled by the Stratus JSON-RPC server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, IntoStaticStr, Display, RegistrationKind)]
 pub enum RpcMethod {
-    // middleware-intercepted methods
-    #[strum(serialize = "eth_sendRawTransaction")]
-    #[kind(RegistrationKind::None)]
-    EthSendRawTransaction,
-    #[strum(serialize = "stratus_sendRawTransactionAndGetReceipt")]
-    #[kind(RegistrationKind::None)]
-    StratusSendRawTransactionAndGetReceipt,
-
     // stratus health
     #[strum(serialize = "stratus_health")]
     #[kind(RegistrationKind::async_handler(stratus_health))]
@@ -270,6 +264,12 @@ pub enum RpcMethod {
     #[kind(RegistrationKind::sync_handler(eth_get_uncle_by_block_hash_and_index))]
     EthGetUncleByBlockHashAndIndex,
     // transactions
+    #[strum(serialize = "eth_sendRawTransaction")]
+    #[kind(RegistrationKind::async_handler(send_raw_transaction))]
+    EthSendRawTransaction,
+    #[strum(serialize = "stratus_sendRawTransactionAndGetReceipt")]
+    #[kind(RegistrationKind::async_handler(send_raw_transaction_and_get_receipt))]
+    StratusSendRawTransactionAndGetReceipt,
     #[strum(serialize = "eth_getTransactionByHash")]
     #[kind(RegistrationKind::blocking_handler(eth_get_transaction_by_hash))]
     EthGetTransactionByHash,
