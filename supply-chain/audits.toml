@@ -938,6 +938,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Added BoundCounter/BoundHistogram (experimental perf types behind flag), Injector::reserve default impl, #[must_use] on AsyncInstrumentBuilder, removed empty message field from internal tracing events. Bug fix: panic calling Context::current() from Drop via ContextGuard cleanup (#3262). No new unsafe, no network. Breaking: removed public SpanBuilder fields/setters; SamplingDecision/SamplingResult moved to opentelemetry_sdk::trace; logs now stable and enabled by default. Stratus uses KeyValue + TracerProvider only (unaffected)."
 
+[[audits.opentelemetry]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "No new unsafe/FFI/build-time execution, network, or fs/env access. Main additions: opt-in experimental_context_observer feature (OnceLock-registered callbacks on context transitions, host-registered code only, off by default) and default-off BoundGauge/BoundUpDownCounter. ContextStack pop deferred to after the thread-local RefCell borrow is released (panic fix). TraceState parsing tightened to the W3C 32-member cap with whitespace trimming."
+
 [[audits.opentelemetry-http]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -949,6 +955,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Small diff: adds reserve to the Injector impl for HeaderInjector (+tests). The sole unsafe (http-body map_unchecked_mut) is byte-identical, just shifted line. reqwest 0.12->0.13.1; TLS feature flags renamed. No new unsafe/network."
+
+[[audits.opentelemetry-http]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Hardening release: responses from built-in clients capped at 4 MiB via a new ResponseBodyTooLarge error, hyper timeout now covers body reads, and the crate's sole unsafe block (hyper body wrapper) is removed. error_for_status() dropped so 4xx/5xx return Ok for caller-side retry classification. reqwest-rustls now enables reqwest/rustls. No new unsafe, build-time execution, env access, or endpoints."
 
 [[audits.opentelemetry-otlp]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -962,6 +974,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "OTLP network exporter. Zero unsafe, no build.rs. New retry.rs/retry_classification.rs properly bounded: attempt capped at max_retries, exponential backoff capped at max_delay_ms, gRPC throttle capped at 600s, non-retryable errors return immediately; honors HTTP Retry-After and gRPC RetryInfo per OTLP spec. Retry gated behind off-by-default experimental-grpc-retry/experimental-http-retry. New tonic-types dep used for StatusExt::get_details_retry_info(). No new hardcoded endpoints. TLS features reorganized."
 
+[[audits.opentelemetry-otlp]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Retry/backoff promoted to always-on (3 attempts, backoff capped at 30s for server-provided delays and bounded by the exporter timeout; retried HTTP codes narrowed to 429/502/503/504) against the user-configured collector endpoint. Adds spec-mandated OTEL_EXPORTER_OTLP_*_INSECURE env vars, gRPC-only and secure-by-default: schemeless endpoints now resolve to https:// (previously passed through as-is). New 64 MiB request body limit enforced around compression; client-construction panics replaced with build errors; env parsing normalized (empty-as-unset, case-insensitive enums). No new unsafe, build scripts, fs access, or hardcoded endpoints."
+
 [[audits.opentelemetry-proto]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -974,6 +992,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Generated protobuf message code. Zero unsafe, no build.rs, no network. New with-serde feature (gated), profiles.v1development proto added. New base64/const-hex/serde deps are for the optional serde feature. prost/tonic bumped to 0.32."
 
+[[audits.opentelemetry-proto]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Generated protobuf code plus transform-layer refactors: serde(default) and string-encoded i64 oneof members, null/empty OTLP-JSON field tolerance (malformed values still error), span-grouping ownership rewrite, and an off-by-default file-descriptors feature embedding a static descriptor blob via include_bytes!. No unsafe, FFI, build scripts, network, fs, or env access added."
+
 [[audits.opentelemetry_sdk]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -985,6 +1009,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.1"
 notes = "SDK in-memory processing. Zero unsafe, no build.rs, no new net/fs/env. BaggagePropagator now enforces W3C DoS limits (8192-byte/64-member caps on inbound baggage) - security improvement for a network-facing node. Fixed SpanExporter::shutdown default timeout bug (5ns -> 5s); 0.32.1 reverted a telemetry-suppression change causing a RefCell already borrowed panic. Added BoundCounter/BoundHistogram, portable-atomic for 32-bit. Breaking: shutdown/force_flush take &self; removed SimpleConcurrentLogProcessor; service.name fallback unknown_service:<exe>. Stratus uses SdkTracerProvider/BatchConfigBuilder/Resource (unaffected)."
+
+[[audits.opentelemetry_sdk]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.1 -> 0.33.1"
+notes = "No new unsafe/FFI/build-time execution/network/fs; env access unchanged (existing OTEL_* vars only, constants made public; env::current_exe() service-name fallback moved into a helper). Changes: additive ParentBasedSampler, batch-processor flush-race fix (batch size incremented before enqueue, reverted on failure), NaN/Infinity guards in aggregators, worker-termination Drop guard logging one diagnostic, and feature-gated self-observability counters (record/span counts and queue capacity only, via the app's existing meter provider). thiserror replaced by hand-written Display/Error impls."
 
 [[audits.phf]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -1475,6 +1505,18 @@ criteria = "safe-to-deploy"
 delta = "1.16.1 -> 1.16.2"
 notes = "Two upstream soundness fixes: SmallVec gains a PhantomData<A::Item> marker so dropck tracks element ownership when may_dangle is active (PR #594), and retain is rewritten around a PanicGuard that keeps the vector consistent when the predicate or an element Drop panics — unprocessed tail preserved, length corrected, double-drop eliminated (PR #596). Both carry new compile-fail and panic-path tests upstream."
 
+[[audits.strum]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.27.2 -> 0.28.0"
+notes = "Runtime-code change confined to the ParseError Display impl moving from std::fmt to core::fmt with an identical match body; the rest is version/MSRV bumps (rust-version 1.66.1->1.71, phf 0.12->0.13, strum_macros 0.27->0.28) and doc formatting. No unsafe, FFI, build scripts, network, fs, or env access."
+
+[[audits.strum_macros]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.27.2 -> 0.28.0"
+notes = "All changes are derive-output generation: reworked EnumString generator (infallible From<&str> when a default variant exists, otherwise TryFrom<&str> with configurable error type, optional phf::phf_map! static), EnumDiscriminants attribute passthrough via parsed syn::Meta with the same ATTRIBUTES_TO_COPY whitelist, and fully path-qualified #[automatically_derived] trait impls. is_digit(10) -> is_ascii_digit() in case-style helpers. build = false, proc-macro crate consuming only the annotated enum's token stream."
+
 [[audits.syn]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
@@ -1593,6 +1635,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.32.0 -> 0.33.0"
 notes = "Headline change: avoid deadlock when entering a span (#251, breaking) - a concurrency safety fix. Removed direct deps on opentelemetry_sdk/thiserror/rustversion. New layer/filtered.rs + otel_context.rs. 3 unsafe (up from 1) are standard downcast_raw trait-object downcasting with SAFETY comments. Stratus uses tracing_opentelemetry::layer().with_tracer() (API preserved, unaffected)."
+
+[[audits.tracing-opentelemetry]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.34.0"
+notes = "Dependency-only release: the opentelemetry requirement moves 0.32->0.33 plus dev-dependency bumps and a changelog entry; the crate's own source is untouched."
 
 [[audits.tracing-subscriber]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
