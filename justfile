@@ -120,13 +120,13 @@ stratus-fake-leader-test *args="":
 # ------------------------------------------------------------------------------
 # Test tasks
 # ------------------------------------------------------------------------------
-# Test: run rust tests
+# Test: run rust tests; set COVERAGE=1 to collect and report llvm-cov coverage
 test:
     #!/bin/bash
     source <(just coverage-env)
     cargo test --workspace {{profile_flag}} || exit 1
 
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
         cargo llvm-cov report {{profile_flag}} --lcov --output-path target/llvm-cov/reports/rust_tests.info --ignore-filename-regex data_migration.rs
@@ -137,11 +137,11 @@ test:
 test-doc name="":
     cargo test {{name}} --doc
 
-# Runs tests with coverage and kills stratus after
+# Runs tests and kills stratus after; set COVERAGE=1 to collect and report llvm-cov coverage
 run-test recipe="" *args="":
     #!/bin/bash
     echo "Running test {{recipe}}"
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         cargo llvm-cov clean --workspace
     fi
     source <(just coverage-env)
@@ -152,7 +152,7 @@ run-test recipe="" *args="":
     killport 3001 -s sigterm
     echo "Sleeping for 10 seconds"
     sleep 10
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         echo "Generating reports"
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
@@ -289,7 +289,7 @@ e2e-leader *extra-args="":
     unset ENABLE_BLOCK_CHANGES_REPLICATION
     RUST_BACKTRACE=1 RUST_LOG=info just stratus-test --block-mode 1s {{extra-args}}
 
-e2e-follower test="brlc" use_block_changes_replication="false":
+e2e-follower test="brlc" use_block_changes_replication="false" *extra-args="":
     #!/bin/bash
     # the binary reads the replication mode from the CLI flag;
     # `_e2e-leader-follower-up-impl` still exports ENABLE_BLOCK_CHANGES_REPLICATION for the mocha tests
@@ -310,7 +310,7 @@ e2e-follower test="brlc" use_block_changes_replication="false":
         fi
         RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test $replication_flag --kafka-bootstrap-servers {{kafka_bootstrap_servers}} --kafka-topic stratus-events --kafka-client-id stratus-producer --kafka-security-protocol none
     else
-        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test $replication_flag
+        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test $replication_flag {{extra-args}}
     fi
 
 
@@ -393,6 +393,26 @@ e2e-leader-follower-pagination:
     cd e2e
     if [ ! -d node_modules ]; then npm install; fi
     npx hardhat test test/follower/e2e-pagination.test.ts --network stratus --bail
+    exit_code=$?
+    cd ..
+
+    just e2e-leader-follower-down
+    exit $exit_code
+
+# E2E: Leader & Follower pagination, with the follower importing through the stratus-native response format
+# (the follower now always requests the stratus-native response format)
+e2e-leader-follower-pagination-stratus:
+    #!/bin/bash
+
+    # leader with a small response limit, forcing oversized importer responses to be paginated
+    just e2e-leader --max-response-size-bytes 8192
+
+    # follower importing through the stratus-native response format
+    just e2e-follower test/follower/e2e-pagination-stratus.test.ts false
+
+    cd e2e
+    if [ ! -d node_modules ]; then npm install; fi
+    npx hardhat test test/follower/e2e-pagination-stratus.test.ts --network stratus --bail
     exit_code=$?
     cd ..
 
@@ -559,8 +579,12 @@ e2e-genesis:
     npx hardhat test test/genesis/genesis.test.ts --network stratus
     killport 3000 -s sigterm
 
+# Exports the llvm-cov instrumentation environment when COVERAGE=1
 coverage-env:
     #!/usr/bin/env bash
+    if [ "${COVERAGE:-}" != "1" ]; then
+        exit 0
+    fi
     if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
         exit 0
     fi
