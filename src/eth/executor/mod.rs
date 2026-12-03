@@ -19,6 +19,7 @@ pub use evm::types::ExecutionMetrics;
 pub use evm::types::TransactionExecutionInput;
 pub use evm::types::TransactionExecutionOutput;
 pub use evm::types::TransactionExecutionResult;
+use stratus_metrics as metrics;
 use stratus_metrics::timed;
 use tracing::Span;
 pub use types::ExecutionResult;
@@ -45,6 +46,7 @@ use crate::eth::types::StratusError;
 use crate::eth::types::TargetState;
 use crate::eth::types::TransactionInput;
 use crate::infra::tracing::SpanExt;
+use crate::utils::Permit;
 use crate::utils::Semaphore;
 
 // -----------------------------------------------------------------------------
@@ -90,6 +92,18 @@ impl Executor {
         tracing::info!("executor shut down");
     }
 
+    /// Acquires a warmup slot, tracking the semaphore metrics. Returns an error on shutdown.
+    fn acquire_warmup(&self) -> Result<WarmupPermit, StratusError> {
+        metrics::inc_executor_local_transaction_semaphore_waiting(1);
+        let permit = self
+            .transaction_warmup
+            .acquire()
+            .inspect_err(|_| metrics::dec_executor_local_transaction_semaphore_waiting(1))?;
+        metrics::dec_executor_local_transaction_semaphore_waiting(1);
+        metrics::inc_executor_local_transaction_permit_holders(1);
+        Ok(WarmupPermit { _permit: permit })
+    }
+
     // -------------------------------------------------------------------------
     // Local transactions
     // -------------------------------------------------------------------------
@@ -122,7 +136,7 @@ impl Executor {
             s.rec_str("tx_nonce", &tx.execution_info.nonce);
         });
 
-        let _permit = self.transaction_warmup.acquire();
+        let _permit = self.acquire_warmup()?;
 
         if let Some(access_list) = access_list {
             self.storage.load_access_list(access_list);
@@ -188,5 +202,16 @@ impl Executor {
             opts: opts.unwrap_or_default(),
             trace_unsuccessful_only,
         })
+    }
+}
+
+/// Warmup permit of a local transaction, tracking the permit holders metric.
+struct WarmupPermit {
+    _permit: Permit,
+}
+
+impl Drop for WarmupPermit {
+    fn drop(&mut self) {
+        metrics::dec_executor_local_transaction_permit_holders(1);
     }
 }

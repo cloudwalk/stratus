@@ -1,11 +1,13 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use derive_more::Deref;
 use parking_lot::Condvar;
 use parking_lot::Mutex;
-#[cfg(feature = "metrics")]
-use stratus_metrics as metrics;
 use tokio::time::Instant;
+
+use crate::GlobalState;
+use crate::eth::types::StateError;
 
 /// Amount of bytes in one GB (technically, GiB).
 pub const GIGABYTE: usize = 1024 * 1024 * 1024;
@@ -30,56 +32,78 @@ impl Drop for DropTimer {
     }
 }
 
-#[derive(Deref, Default)]
+/// Interval between shutdown checks while blocked waiting for a slot.
+const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Bounded admission gate counting in-flight holders up to a limit, shutdown-aware.
+///
+/// Slots can also be taken past the limit through the relaxed admission path.
+#[derive(Deref)]
 pub struct Semaphore {
     #[deref]
     sem: Arc<SemaphoreInner>,
 }
 
-#[derive(Default)]
 pub struct SemaphoreInner {
-    permits: Mutex<usize>,
+    limit: usize,
+    inflight: Mutex<usize>,
     cvar: Condvar,
 }
 
+/// Admission slot released on drop.
 pub struct Permit {
     sem: Arc<SemaphoreInner>,
 }
 
 impl Semaphore {
-    pub fn new(permits: usize) -> Self {
+    pub fn new(limit: usize) -> Self {
         Self {
             sem: Arc::new(SemaphoreInner {
-                permits: Mutex::new(permits),
+                limit,
+                inflight: Mutex::new(0),
                 cvar: Condvar::new(),
             }),
         }
     }
 
-    pub fn acquire(&self) -> Permit {
-        #[cfg(feature = "metrics")]
-        metrics::inc_executor_local_transaction_semaphore_waiting(1);
-        let mut permits = self.permits.lock();
-        while *permits == 0 {
-            self.cvar.wait(&mut permits);
+    /// Acquires a slot, blocking while in-flight holders reach the limit and returning a permit
+    /// released on drop. Returns an error when the application starts shutting down.
+    pub fn acquire(&self) -> Result<Permit, StateError> {
+        self.acquire_slot()?;
+        Ok(Permit { sem: Arc::clone(&self.sem) })
+    }
+}
+
+impl SemaphoreInner {
+    /// Acquires a slot, blocking while in-flight holders reach the limit.
+    /// Returns an error when the application starts shutting down.
+    pub fn acquire_slot(&self) -> Result<(), StateError> {
+        let mut inflight = self.inflight.lock();
+        while *inflight >= self.limit {
+            if GlobalState::is_shutdown() {
+                return Err(StateError::StratusShutdown);
+            }
+            self.cvar.wait_for(&mut inflight, SHUTDOWN_POLL_INTERVAL);
         }
-        *permits -= 1;
-        drop(permits);
-        #[cfg(feature = "metrics")]
-        metrics::dec_executor_local_transaction_semaphore_waiting(1);
-        #[cfg(feature = "metrics")]
-        metrics::inc_executor_local_transaction_permit_holders(1);
-        Permit { sem: Arc::clone(&self.sem) }
+        *inflight += 1;
+        Ok(())
+    }
+
+    /// Relaxed admission: takes a slot bypassing the limit.
+    pub fn admit_relaxed(&self) {
+        *self.inflight.lock() += 1;
+    }
+
+    /// Releases a slot taken by acquire_slot or admit_relaxed.
+    pub fn release_slot(&self) {
+        *self.inflight.lock() -= 1;
+        self.cvar.notify_one();
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut permits = self.sem.permits.lock();
-        *permits += 1;
-        self.sem.cvar.notify_one();
-        #[cfg(feature = "metrics")]
-        metrics::dec_executor_local_transaction_permit_holders(1);
+        self.sem.release_slot();
     }
 }
 
@@ -151,5 +175,57 @@ pub mod test_utils {
     pub fn fake_uint<const N: usize, const L: usize>() -> Uint<N, L> {
         let mut rng = generate_rng();
         Uint::random_with(&mut rng)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// Spawns a thread acquiring a permit; returns a channel the thread signals on completion.
+    fn spawn_acquire(sem: &Semaphore) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        let sem = Semaphore { sem: Arc::clone(&sem.sem) };
+        std::thread::spawn(move || {
+            let _permit = sem.acquire();
+            let _ = tx.send(());
+        });
+        rx
+    }
+
+    #[test]
+    fn test_acquire_blocks_at_limit() {
+        let sem = Semaphore::new(1);
+        let first = sem.acquire().unwrap();
+
+        let rx = spawn_acquire(&sem);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block at the limit");
+
+        drop(first);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "must proceed after a release");
+    }
+
+    #[test]
+    fn test_permit_releases_on_drop() {
+        let sem = Semaphore::new(1);
+        drop(sem.acquire().unwrap());
+
+        let rx = spawn_acquire(&sem);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "must not block after the permit drops");
+    }
+
+    #[test]
+    fn test_admit_relaxed_exceeds_limit() {
+        let sem = Semaphore::new(2);
+        assert!(sem.acquire_slot().is_ok());
+        assert!(sem.acquire_slot().is_ok());
+
+        sem.admit_relaxed();
+        assert_eq!(*sem.sem.inflight.lock(), 3);
+
+        sem.release_slot();
+        assert_eq!(*sem.sem.inflight.lock(), 2);
     }
 }
