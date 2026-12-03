@@ -1,26 +1,19 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
-use parking_lot::Condvar;
-use parking_lot::Mutex;
 use stratus_metrics as metrics;
 
-use crate::GlobalState;
 use crate::eth::executor::config::PoolConfig;
 use crate::eth::executor::evm::EvmKind;
 use crate::eth::types::StateError;
-
-/// Interval between shutdown checks while blocked waiting for a kind slot.
-const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+use crate::utils::CountUpSemaphore;
+use crate::utils::Semaphore;
 
 /// Per-kind admission state, counting in-flight tasks admitted by both the relaxed and throttled paths.
 struct KindGate {
     kind: EvmKind,
-    limit: usize,
-    inflight: Mutex<usize>,
-    cvar: Condvar,
+    gate: CountUpSemaphore,
 }
 
 impl KindGate {
@@ -29,15 +22,13 @@ impl KindGate {
         metrics::set_executor_pool_inflight(0, kind);
         Self {
             kind,
-            limit,
-            inflight: Mutex::new(0),
-            cvar: Condvar::new(),
+            gate: CountUpSemaphore::new(limit),
         }
     }
 
     /// Relaxed admission: increments the in-flight count without checking the limit.
     fn admit_relaxed(&self) {
-        *self.inflight.lock() += 1;
+        self.gate.admit_relaxed_slot();
         metrics::inc_executor_pool_inflight(1, self.kind);
     }
 
@@ -45,28 +36,16 @@ impl KindGate {
     /// Returns an error when the application starts shutting down.
     fn admit_throttled(&self) -> Result<(), StateError> {
         metrics::inc_executor_pool_waiting(1, self.kind);
-
-        let mut inflight = self.inflight.lock();
-        while *inflight >= self.limit {
-            if GlobalState::is_shutdown() {
-                drop(inflight);
-                metrics::dec_executor_pool_waiting(1, self.kind);
-                return Err(StateError::StratusShutdown);
-            }
-            self.cvar.wait_for(&mut inflight, SHUTDOWN_POLL_INTERVAL);
-        }
-
-        *inflight += 1;
-        drop(inflight);
+        let admission = self.gate.acquire_slot();
         metrics::dec_executor_pool_waiting(1, self.kind);
+        admission?;
         metrics::inc_executor_pool_inflight(1, self.kind);
         Ok(())
     }
 
     /// Releases an admission slot of the kind.
     fn release(&self) {
-        *self.inflight.lock() -= 1;
-        self.cvar.notify_one();
+        self.gate.release_slot();
         metrics::dec_executor_pool_inflight(1, self.kind);
     }
 }
@@ -146,8 +125,10 @@ impl Drop for PoolPermit {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use super::*;
+    use crate::GlobalState;
 
     fn admission(workers: usize, busy_threshold: usize, call_past_limit: usize) -> Arc<PoolAdmission> {
         let config = PoolConfig {
