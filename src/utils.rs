@@ -4,9 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use derive_more::Deref;
-use num_traits::One;
-use num_traits::Signed;
-use num_traits::Zero;
 use parking_lot::Condvar;
 use parking_lot::Mutex;
 use tokio::time::Instant;
@@ -40,6 +37,24 @@ impl Drop for DropTimer {
 /// Interval between shutdown checks while blocked waiting for a permit.
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Counting unit of a semaphore counter, the smallest positive step it moves by.
+pub trait One: Sized {
+    /// Returns the counting unit, one.
+    fn one() -> Self;
+}
+
+impl One for usize {
+    fn one() -> Self {
+        1
+    }
+}
+
+impl One for i32 {
+    fn one() -> Self {
+        1
+    }
+}
+
 /// Bounded semaphore holding the remaining permits, shutdown-aware.
 ///
 /// Relaxed admissions on signed counters take permits below zero, where negative permits read as
@@ -58,14 +73,14 @@ pub struct SemaphoreInner<T> {
 /// Semaphore permit released on drop.
 pub struct Permit<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
 {
     sem: Arc<SemaphoreInner<T>>,
 }
 
 impl<T> Semaphore<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
 {
     pub fn new(permits: T) -> Self {
         Self {
@@ -86,13 +101,13 @@ where
 
 impl<T> SemaphoreInner<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
 {
     /// Acquires a permit, blocking while none are available.
     /// Returns an error when the application starts shutting down.
     pub fn acquire_slot(&self) -> Result<(), StateError> {
         let mut permits = self.permits.lock();
-        while *permits <= T::zero() {
+        while *permits <= T::default() {
             if GlobalState::is_shutdown() {
                 return Err(StateError::StratusShutdown);
             }
@@ -110,17 +125,17 @@ where
     }
 }
 
-impl<T: Signed + Copy> SemaphoreInner<T> {
+impl SemaphoreInner<i32> {
     /// Relaxed admission: takes a permit without checking availability, counting it as owed.
     pub fn admit_relaxed(&self) {
         let mut permits = self.permits.lock();
-        *permits = *permits - T::one();
+        *permits -= 1;
     }
 }
 
 impl<T> Drop for Permit<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
 {
     fn drop(&mut self) {
         self.sem.release_slot();
@@ -238,7 +253,7 @@ mod tests {
 
     #[test]
     fn test_admit_relaxed_takes_permits_below_zero() {
-        let sem = Semaphore::new(2i64);
+        let sem = Semaphore::new(2i32);
         assert!(sem.acquire_slot().is_ok());
         assert!(sem.acquire_slot().is_ok());
         assert_eq!(*sem.sem.permits.lock(), 0);

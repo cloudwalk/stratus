@@ -12,7 +12,7 @@ use crate::utils::Semaphore;
 /// Per-kind admission state, counting in-flight tasks admitted by both the relaxed and throttled paths.
 struct KindGate {
     kind: EvmKind,
-    gate: Semaphore<i64>,
+    gate: Semaphore<i32>,
 }
 
 impl KindGate {
@@ -21,7 +21,7 @@ impl KindGate {
         metrics::set_executor_pool_inflight(0, kind);
         Self {
             kind,
-            gate: Semaphore::new(limit as i64),
+            gate: Semaphore::new(limit as i32),
         }
     }
 
