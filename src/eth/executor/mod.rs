@@ -19,6 +19,7 @@ pub use evm::types::ExecutionMetrics;
 pub use evm::types::TransactionExecutionInput;
 pub use evm::types::TransactionExecutionOutput;
 pub use evm::types::TransactionExecutionResult;
+use stratus_metrics as metrics;
 use stratus_metrics::timed;
 use tracing::Span;
 pub use types::ExecutionResult;
@@ -45,7 +46,8 @@ use crate::eth::types::StratusError;
 use crate::eth::types::TargetState;
 use crate::eth::types::TransactionInput;
 use crate::infra::tracing::SpanExt;
-use crate::utils::Semaphore;
+use crate::utils::CountDownSemaphore;
+use crate::utils::SemaphorePermit;
 
 // -----------------------------------------------------------------------------
 // Executor
@@ -53,7 +55,7 @@ use crate::utils::Semaphore;
 
 pub struct Executor {
     /// Limits concurrent transaction warmup and queueing.
-    transaction_warmup: Semaphore,
+    transaction_warmup: Arc<CountDownSemaphore>,
 
     /// Serial worker that executes and persists transactions.
     transaction_worker: TransactionWorker,
@@ -75,7 +77,7 @@ impl Executor {
         let transaction_worker = TransactionWorker::spawn(Arc::clone(&storage), Arc::clone(&miner), &config);
         let evms = EvmWorkerPool::spawn(Arc::clone(&storage), &config);
         Self {
-            transaction_warmup: Semaphore::new(100),
+            transaction_warmup: Arc::new(CountDownSemaphore::new(100)),
             transaction_worker,
             evms,
             storage,
@@ -88,6 +90,16 @@ impl Executor {
         tracing::info!("shutting down executor");
         self.transaction_worker.shutdown();
         tracing::info!("executor shut down");
+    }
+
+    /// Acquires a warmup slot, blocking while the semaphore is saturated and failing on shutdown.
+    fn acquire_warmup(&self) -> Result<WarmupPermit, StratusError> {
+        metrics::inc_executor_local_transaction_semaphore_waiting(1);
+        let permit =
+            SemaphorePermit::acquire(Arc::clone(&self.transaction_warmup)).inspect_err(|_| metrics::dec_executor_local_transaction_semaphore_waiting(1))?;
+        metrics::dec_executor_local_transaction_semaphore_waiting(1);
+        metrics::inc_executor_local_transaction_permit_holders(1);
+        Ok(WarmupPermit { _permit: permit })
     }
 
     // -------------------------------------------------------------------------
@@ -122,7 +134,7 @@ impl Executor {
             s.rec_str("tx_nonce", &tx.execution_info.nonce);
         });
 
-        let _permit = self.transaction_warmup.acquire();
+        let _permit = self.acquire_warmup()?;
 
         if let Some(access_list) = access_list {
             self.storage.load_access_list(access_list);
@@ -188,5 +200,16 @@ impl Executor {
             opts: opts.unwrap_or_default(),
             trace_unsuccessful_only,
         })
+    }
+}
+
+/// Warmup slot that tracks permit holders until it is dropped.
+struct WarmupPermit {
+    _permit: SemaphorePermit<CountDownSemaphore>,
+}
+
+impl Drop for WarmupPermit {
+    fn drop(&mut self) {
+        metrics::dec_executor_local_transaction_permit_holders(1);
     }
 }

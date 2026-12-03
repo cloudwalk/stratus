@@ -1,11 +1,11 @@
-use std::sync::Arc;
-
-use derive_more::Deref;
-use parking_lot::Condvar;
-use parking_lot::Mutex;
-#[cfg(feature = "metrics")]
-use stratus_metrics as metrics;
 use tokio::time::Instant;
+
+pub mod semaphore;
+
+pub use semaphore::CountDownSemaphore;
+pub use semaphore::CountUpSemaphore;
+pub use semaphore::Semaphore;
+pub use semaphore::SemaphorePermit;
 
 /// Amount of bytes in one GB (technically, GiB).
 pub const GIGABYTE: usize = 1024 * 1024 * 1024;
@@ -27,59 +27,6 @@ impl DropTimer {
 impl Drop for DropTimer {
     fn drop(&mut self) {
         tracing::info!(ran_for = ?self.instant.elapsed(), "Timer: '{}' finished", self.scope_name);
-    }
-}
-
-#[derive(Deref, Default)]
-pub struct Semaphore {
-    #[deref]
-    sem: Arc<SemaphoreInner>,
-}
-
-#[derive(Default)]
-pub struct SemaphoreInner {
-    permits: Mutex<usize>,
-    cvar: Condvar,
-}
-
-pub struct Permit {
-    sem: Arc<SemaphoreInner>,
-}
-
-impl Semaphore {
-    pub fn new(permits: usize) -> Self {
-        Self {
-            sem: Arc::new(SemaphoreInner {
-                permits: Mutex::new(permits),
-                cvar: Condvar::new(),
-            }),
-        }
-    }
-
-    pub fn acquire(&self) -> Permit {
-        #[cfg(feature = "metrics")]
-        metrics::inc_executor_local_transaction_semaphore_waiting(1);
-        let mut permits = self.permits.lock();
-        while *permits == 0 {
-            self.cvar.wait(&mut permits);
-        }
-        *permits -= 1;
-        drop(permits);
-        #[cfg(feature = "metrics")]
-        metrics::dec_executor_local_transaction_semaphore_waiting(1);
-        #[cfg(feature = "metrics")]
-        metrics::inc_executor_local_transaction_permit_holders(1);
-        Permit { sem: Arc::clone(&self.sem) }
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        let mut permits = self.sem.permits.lock();
-        *permits += 1;
-        self.sem.cvar.notify_one();
-        #[cfg(feature = "metrics")]
-        metrics::dec_executor_local_transaction_permit_holders(1);
     }
 }
 
