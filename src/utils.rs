@@ -1,7 +1,12 @@
+use std::ops::Add;
+use std::ops::Sub;
 use std::sync::Arc;
 use std::time::Duration;
 
 use derive_more::Deref;
+use num_traits::One;
+use num_traits::Signed;
+use num_traits::Zero;
 use parking_lot::Condvar;
 use parking_lot::Mutex;
 use tokio::time::Instant;
@@ -32,76 +37,91 @@ impl Drop for DropTimer {
     }
 }
 
-/// Interval between shutdown checks while blocked waiting for a slot.
+/// Interval between shutdown checks while blocked waiting for a permit.
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Bounded admission gate counting in-flight holders up to a limit, shutdown-aware.
+/// Bounded semaphore holding the remaining permits, shutdown-aware.
 ///
-/// Slots can also be taken past the limit through the relaxed admission path.
+/// Relaxed admissions on signed counters take permits below zero, where negative permits read as
+/// permits owed to the semaphore.
 #[derive(Deref)]
-pub struct Semaphore {
+pub struct Semaphore<T> {
     #[deref]
-    sem: Arc<SemaphoreInner>,
+    sem: Arc<SemaphoreInner<T>>,
 }
 
-pub struct SemaphoreInner {
-    limit: usize,
-    inflight: Mutex<usize>,
+pub struct SemaphoreInner<T> {
+    permits: Mutex<T>,
     cvar: Condvar,
 }
 
-/// Admission slot released on drop.
-pub struct Permit {
-    sem: Arc<SemaphoreInner>,
+/// Semaphore permit released on drop.
+pub struct Permit<T>
+where
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+{
+    sem: Arc<SemaphoreInner<T>>,
 }
 
-impl Semaphore {
-    pub fn new(limit: usize) -> Self {
+impl<T> Semaphore<T>
+where
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+{
+    pub fn new(permits: T) -> Self {
         Self {
             sem: Arc::new(SemaphoreInner {
-                limit,
-                inflight: Mutex::new(0),
+                permits: Mutex::new(permits),
                 cvar: Condvar::new(),
             }),
         }
     }
 
-    /// Acquires a slot, blocking while in-flight holders reach the limit and returning a permit
-    /// released on drop. Returns an error when the application starts shutting down.
-    pub fn acquire(&self) -> Result<Permit, StateError> {
+    /// Acquires a permit, blocking while none are available and returning a permit released on
+    /// drop. Returns an error when the application starts shutting down.
+    pub fn acquire(&self) -> Result<Permit<T>, StateError> {
         self.acquire_slot()?;
         Ok(Permit { sem: Arc::clone(&self.sem) })
     }
 }
 
-impl SemaphoreInner {
-    /// Acquires a slot, blocking while in-flight holders reach the limit.
+impl<T> SemaphoreInner<T>
+where
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+{
+    /// Acquires a permit, blocking while none are available.
     /// Returns an error when the application starts shutting down.
     pub fn acquire_slot(&self) -> Result<(), StateError> {
-        let mut inflight = self.inflight.lock();
-        while *inflight >= self.limit {
+        let mut permits = self.permits.lock();
+        while *permits <= T::zero() {
             if GlobalState::is_shutdown() {
                 return Err(StateError::StratusShutdown);
             }
-            self.cvar.wait_for(&mut inflight, SHUTDOWN_POLL_INTERVAL);
+            self.cvar.wait_for(&mut permits, SHUTDOWN_POLL_INTERVAL);
         }
-        *inflight += 1;
+        *permits = *permits - T::one();
         Ok(())
     }
 
-    /// Relaxed admission: takes a slot bypassing the limit.
-    pub fn admit_relaxed(&self) {
-        *self.inflight.lock() += 1;
-    }
-
-    /// Releases a slot taken by acquire_slot or admit_relaxed.
+    /// Releases a permit taken by acquire_slot or admit_relaxed.
     pub fn release_slot(&self) {
-        *self.inflight.lock() -= 1;
+        let mut permits = self.permits.lock();
+        *permits = *permits + T::one();
         self.cvar.notify_one();
     }
 }
 
-impl Drop for Permit {
+impl<T: Signed + Copy> SemaphoreInner<T> {
+    /// Relaxed admission: takes a permit without checking availability, counting it as owed.
+    pub fn admit_relaxed(&self) {
+        let mut permits = self.permits.lock();
+        *permits = *permits - T::one();
+    }
+}
+
+impl<T> Drop for Permit<T>
+where
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Zero + One + Copy,
+{
     fn drop(&mut self) {
         self.sem.release_slot();
     }
@@ -185,7 +205,7 @@ mod tests {
     use super::*;
 
     /// Spawns a thread acquiring a permit; returns a channel the thread signals on completion.
-    fn spawn_acquire(sem: &Semaphore) -> mpsc::Receiver<()> {
+    fn spawn_acquire(sem: &Semaphore<usize>) -> mpsc::Receiver<()> {
         let (tx, rx) = mpsc::channel();
         let sem = Semaphore { sem: Arc::clone(&sem.sem) };
         std::thread::spawn(move || {
@@ -196,12 +216,12 @@ mod tests {
     }
 
     #[test]
-    fn test_acquire_blocks_at_limit() {
-        let sem = Semaphore::new(1);
+    fn test_acquire_blocks_without_permits() {
+        let sem = Semaphore::new(1usize);
         let first = sem.acquire().unwrap();
 
         let rx = spawn_acquire(&sem);
-        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block at the limit");
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block while permits are held");
 
         drop(first);
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "must proceed after a release");
@@ -209,7 +229,7 @@ mod tests {
 
     #[test]
     fn test_permit_releases_on_drop() {
-        let sem = Semaphore::new(1);
+        let sem = Semaphore::new(1usize);
         drop(sem.acquire().unwrap());
 
         let rx = spawn_acquire(&sem);
@@ -217,15 +237,17 @@ mod tests {
     }
 
     #[test]
-    fn test_admit_relaxed_exceeds_limit() {
-        let sem = Semaphore::new(2);
+    fn test_admit_relaxed_takes_permits_below_zero() {
+        let sem = Semaphore::new(2i64);
         assert!(sem.acquire_slot().is_ok());
         assert!(sem.acquire_slot().is_ok());
+        assert_eq!(*sem.sem.permits.lock(), 0);
 
+        // relaxed admission takes an owed permit, and acquire_slot must block while the debt is held
         sem.admit_relaxed();
-        assert_eq!(*sem.sem.inflight.lock(), 3);
+        assert_eq!(*sem.sem.permits.lock(), -1);
 
         sem.release_slot();
-        assert_eq!(*sem.sem.inflight.lock(), 2);
+        assert_eq!(*sem.sem.permits.lock(), 0);
     }
 }

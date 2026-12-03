@@ -55,7 +55,7 @@ use crate::utils::Semaphore;
 
 pub struct Executor {
     /// Limits concurrent transaction warmup and queueing.
-    transaction_warmup: Semaphore,
+    transaction_warmup: Semaphore<usize>,
 
     /// Serial worker that executes and persists transactions.
     transaction_worker: TransactionWorker,
@@ -207,7 +207,7 @@ impl Executor {
 
 /// Warmup permit of a local transaction, tracking the permit holders metric.
 struct WarmupPermit {
-    _permit: Permit,
+    _permit: Permit<usize>,
 }
 
 impl Drop for WarmupPermit {

@@ -6368,6 +6368,7 @@ dependencies = [
  "memmap2",
  "nanoid",
  "nom 8.0.0",
+ "num-traits",
  "oneshot 0.1.12",
  "opentelemetry",
  "opentelemetry-otlp",
