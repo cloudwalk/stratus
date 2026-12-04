@@ -20,7 +20,6 @@ use crate::eth::executor::pool_admission::Lane;
 use crate::eth::executor::pool_admission::PoolAdmission;
 use crate::eth::executor::pool_admission::PoolPermit;
 use crate::eth::storage::StratusStorage;
-use crate::eth::types::StateError;
 use crate::eth::types::StratusError;
 use crate::eth::types::UnexpectedError;
 use crate::ext::spawn_thread;
@@ -31,7 +30,7 @@ const TASK_QUEUE_CAPACITY: usize = 4096;
 
 /// Manages the unified EVM pool: one shared set of workers serving every execution kind.
 pub struct EvmWorkerPool {
-    tx: crossbeam_channel::Sender<PoolTask>,
+    tx: crossbeam_channel::Sender<QueuedTask>,
     admission: Arc<PoolAdmission>,
 }
 
@@ -39,7 +38,7 @@ impl EvmWorkerPool {
     /// Spawns the unified EVM pool workers.
     pub fn spawn(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
         let pool_config = config.pool;
-        let (tx, rx) = crossbeam_channel::bounded::<PoolTask>(TASK_QUEUE_CAPACITY);
+        let (tx, rx) = crossbeam_channel::bounded::<QueuedTask>(TASK_QUEUE_CAPACITY);
         let admission = Arc::new(PoolAdmission::new(pool_config));
 
         for worker_index in 1..=pool_config.evm_workers {
@@ -67,53 +66,28 @@ impl EvmWorkerPool {
     where
         Output: TryFrom<RevmResultAndState, Error = StratusError>,
     {
-        let (execution_tx, execution_rx) = oneshot::channel::<Result<(RevmResultAndState, ExecutionMetrics), StratusError>>();
+        let permit = self.admission.acquire(input.target_state())?;
+        let task = PoolTask::call(permit, input, &self.tx)?;
 
-        let task = self.call_task(ExecutionTask::new(input, execution_tx))?;
-        self.tx.send(task)?;
-
-        match execution_rx.recv() {
-            Ok(result) => {
-                let (result, metrics) = result?;
-                Ok((result.try_into()?, metrics))
-            }
-            Err(_) => Err(UnexpectedError::ChannelClosed { channel: "evm" }.into()),
+        match task.wait()? {
+            PoolTaskResponse::Call((result, metrics)) => Ok((result.try_into()?, metrics)),
+            PoolTaskResponse::Inspect(_) => unreachable!("a call task resolves with a call response"),
         }
     }
 
     /// Executes a transaction inspection (debug_traceTransaction).
     pub fn inspect(&self, input: InspectorInput) -> Result<GethTrace, StratusError> {
-        let (inspector_tx, inspector_rx) = oneshot::channel::<Result<GethTrace, StratusError>>();
-        let task = self.inspect_task(InspectionTask::new(input, inspector_tx))?;
-        let _ = self.tx.send(task);
-        match inspector_rx.recv() {
-            Ok(result) => result,
-            Err(_) => Err(UnexpectedError::ChannelClosed { channel: "evm" }.into()),
+        let permit = self.admission.acquire_inspect()?;
+        let task = PoolTask::inspect(permit, input, &self.tx)?;
+
+        match task.wait()? {
+            PoolTaskResponse::Inspect(trace) => Ok(trace),
+            PoolTaskResponse::Call(_) => unreachable!("an inspection task resolves with an inspection response"),
         }
     }
 
-    /// Creates a call task, acquiring an admission slot for it. Fails when the pool is shutting down.
-    fn call_task(&self, task: ExecutionTask<CallExecutionInput>) -> Result<PoolTask, StateError> {
-        let permit = self.admission.acquire(task.input.target_state())?;
-        Ok(PoolTask {
-            span: Span::current(),
-            permit,
-            task: PoolTaskKind::Call(task),
-        })
-    }
-
-    /// Creates an inspection task, acquiring an admission slot for it. Fails when the pool is shutting down.
-    fn inspect_task(&self, task: InspectionTask) -> Result<PoolTask, StateError> {
-        let permit = self.admission.acquire_inspect()?;
-        Ok(PoolTask {
-            span: Span::current(),
-            permit,
-            task: PoolTaskKind::Inspect(task),
-        })
-    }
-
     /// Function executed by the unified EVM pool worker threads.
-    fn worker(task_name: &str, storage: Arc<StratusStorage>, config: ExecutorConfig, task_rx: crossbeam_channel::Receiver<PoolTask>) {
+    fn worker(task_name: &str, storage: Arc<StratusStorage>, config: ExecutorConfig, task_rx: crossbeam_channel::Receiver<QueuedTask>) {
         let mut evm = Evm::new(Arc::clone(&storage), &config, true);
 
         while let Ok(task) = task_rx.recv() {
@@ -142,30 +116,83 @@ struct InspectionTask {
     response_tx: oneshot::Sender<Result<GethTrace, StratusError>>,
 }
 
-/// A task for the unified EVM pool.
-struct PoolTask {
+/// A task queued for execution on the unified EVM pool.
+struct QueuedTask {
     span: Span,
     permit: PoolPermit,
-    task: PoolTaskKind,
+    kind: QueuedTaskKind,
 }
 
-enum PoolTaskKind {
+enum QueuedTaskKind {
     Call(ExecutionTask<CallExecutionInput>),
     Inspect(InspectionTask),
 }
 
-impl PoolTask {
+impl QueuedTask {
     /// Executes the task on the EVM. The admission slot is released when the task finishes.
     fn execute(self, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
-        let Self { span, permit, task } = self;
+        let Self { span, permit, kind } = self;
         let _enter = span.enter();
         let _busy = permit.lane().mark_executor_pool_busy();
 
-        catch_unwind(AssertUnwindSafe(move || match task {
-            PoolTaskKind::Call(task) => task.execute(evm),
-            PoolTaskKind::Inspect(task) => task.execute(evm),
+        catch_unwind(AssertUnwindSafe(move || match kind {
+            QueuedTaskKind::Call(task) => task.execute(evm),
+            QueuedTaskKind::Inspect(task) => task.execute(evm),
         }))
         .map_err(|err| ExecutorError::Panic { err: anyhow!("{err:?}") }.into())
+    }
+}
+
+/// Result of a pool task, resolved by [`PoolTask::wait`].
+enum PoolTaskResponse {
+    Call((RevmResultAndState, ExecutionMetrics)),
+    Inspect(GethTrace),
+}
+
+/// Handle of a pool task queued for execution. A task only exists holding an admission permit,
+/// and the queue/response channels never leak out of this type.
+enum PoolTask {
+    Call(oneshot::Receiver<Result<(RevmResultAndState, ExecutionMetrics), StratusError>>),
+    Inspect(oneshot::Receiver<Result<GethTrace, StratusError>>),
+}
+
+impl PoolTask {
+    /// Queues a call for execution and returns a handle that resolves to its result.
+    fn call(permit: PoolPermit, input: CallExecutionInput, queue: &crossbeam_channel::Sender<QueuedTask>) -> Result<Self, StratusError> {
+        let (response_tx, response_rx) = oneshot::channel();
+        let task = QueuedTask {
+            span: Span::current(),
+            permit,
+            kind: QueuedTaskKind::Call(ExecutionTask::new(input, response_tx)),
+        };
+        queue.send(task)?;
+        Ok(Self::Call(response_rx))
+    }
+
+    /// Queues an inspection for execution and returns a handle that resolves to its trace.
+    fn inspect(permit: PoolPermit, input: InspectorInput, queue: &crossbeam_channel::Sender<QueuedTask>) -> Result<Self, StratusError> {
+        let (response_tx, response_rx) = oneshot::channel();
+        let task = QueuedTask {
+            span: Span::current(),
+            permit,
+            kind: QueuedTaskKind::Inspect(InspectionTask::new(input, response_tx)),
+        };
+        queue.send(task)?;
+        Ok(Self::Inspect(response_rx))
+    }
+
+    /// Waits for the queued task to finish. A lost worker maps to a closed-channel error.
+    fn wait(self) -> Result<PoolTaskResponse, StratusError> {
+        match self {
+            Self::Call(response_rx) => {
+                let result = response_rx.recv().map_err(|_| UnexpectedError::ChannelClosed { channel: "evm" })?;
+                Ok(PoolTaskResponse::Call(result?))
+            }
+            Self::Inspect(response_rx) => {
+                let result = response_rx.recv().map_err(|_| UnexpectedError::ChannelClosed { channel: "evm" })?;
+                Ok(PoolTaskResponse::Inspect(result?))
+            }
+        }
     }
 }
 
