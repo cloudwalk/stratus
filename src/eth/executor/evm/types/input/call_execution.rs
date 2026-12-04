@@ -4,7 +4,6 @@ use revm::Database;
 use revm::context::TransactTo;
 
 use crate::eth::executor::evm::types::EvmInput;
-use crate::eth::executor::evm::types::EvmKind;
 use crate::eth::executor::evm::types::ExecutionMetricsContext;
 use crate::eth::executor::evm::types::GeneralRevm;
 use crate::eth::executor::evm::types::execution_metrics::ExecutionKindLabel;
@@ -70,15 +69,6 @@ impl CallExecutionInput {
             block_number: block_info.number,
             block_timestamp: *block_info.timestamp,
             target_state,
-        }
-    }
-
-    /// Returns the pool kind of a call: calls against the latest state and calls against a past state
-    /// are admitted by different pool gates.
-    pub fn evm_kind(&self) -> EvmKind {
-        match self.target_state() {
-            TargetState::Pending | TargetState::Latest | TargetState::LatestPinned(_) => EvmKind::CallPresent,
-            TargetState::Past(_) => EvmKind::CallPast,
         }
     }
 }

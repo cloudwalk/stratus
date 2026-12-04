@@ -1,7 +1,7 @@
 mod config;
 mod evm;
 mod evm_worker_pool;
-mod pool_admission;
+pub(crate) mod pool_admission;
 mod transaction_worker;
 pub mod types;
 
@@ -14,7 +14,6 @@ use alloy_rpc_types_trace::geth::GethTrace;
 pub use config::ExecutorConfig;
 pub use evm::types::AccessListOutput;
 pub use evm::types::CallExecutionOutput;
-pub use evm::types::EvmKind;
 pub use evm::types::ExecutionMetrics;
 pub use evm::types::TransactionExecutionInput;
 pub use evm::types::TransactionExecutionOutput;

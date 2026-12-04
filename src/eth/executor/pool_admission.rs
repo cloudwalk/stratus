@@ -5,22 +5,31 @@ use std::sync::atomic::Ordering;
 use stratus_metrics as metrics;
 
 use crate::eth::executor::config::PoolConfig;
-use crate::eth::executor::evm::EvmKind;
 use crate::eth::types::StateError;
+use crate::eth::types::TargetState;
 use crate::utils::Semaphore;
 
-/// Per-kind admission state, counting in-flight tasks admitted by both the relaxed and throttled paths.
-struct KindGate {
-    kind: EvmKind,
+/// Lane of the unified EVM pool a task is admitted to: calls against present state, calls against
+/// past state and inspections are limited separately.
+#[derive(Clone, Copy)]
+pub(crate) enum Lane {
+    CallPresent,
+    CallPast,
+    Inspector,
+}
+
+/// Per-lane admission state, counting in-flight tasks admitted by both the relaxed and throttled paths.
+struct LaneGate {
+    lane: Lane,
     gate: Semaphore<i32>,
 }
 
-impl KindGate {
-    fn new(kind: EvmKind, limit: usize) -> Self {
-        // initialize the gauge so the kind series exists from startup
-        metrics::set_executor_pool_inflight(0, kind);
+impl LaneGate {
+    fn new(lane: Lane, limit: usize) -> Self {
+        // initialize the gauge so the lane series exists from startup
+        metrics::set_executor_pool_inflight(0, lane);
         Self {
-            kind,
+            lane,
             gate: Semaphore::new(limit as i32),
         }
     }
@@ -28,33 +37,33 @@ impl KindGate {
     /// Relaxed admission: increments the in-flight count without checking the limit.
     fn admit_relaxed(&self) {
         self.gate.admit_relaxed();
-        metrics::inc_executor_pool_inflight(1, self.kind);
+        metrics::inc_executor_pool_inflight(1, self.lane);
     }
 
-    /// Throttled admission: blocks until the kind's in-flight count drops below its limit.
+    /// Throttled admission: blocks until the lane's in-flight count drops below its limit.
     /// Returns an error when the application starts shutting down.
     fn admit_throttled(&self) -> Result<(), StateError> {
-        metrics::inc_executor_pool_waiting(1, self.kind);
+        metrics::inc_executor_pool_waiting(1, self.lane);
         let admission = self.gate.acquire_slot();
-        metrics::dec_executor_pool_waiting(1, self.kind);
+        metrics::dec_executor_pool_waiting(1, self.lane);
         admission?;
-        metrics::inc_executor_pool_inflight(1, self.kind);
+        metrics::inc_executor_pool_inflight(1, self.lane);
         Ok(())
     }
 
-    /// Releases an admission slot of the kind.
+    /// Releases an admission slot of the lane.
     fn release(&self) {
         self.gate.release_slot();
-        metrics::dec_executor_pool_inflight(1, self.kind);
+        metrics::dec_executor_pool_inflight(1, self.lane);
     }
 }
 
-/// Admission control of the unified EVM pool: tasks of any kind are admitted immediately while the
-/// pool is below the busy threshold, and limited per kind above it.
+/// Admission control of the unified EVM pool: tasks of any lane are admitted immediately while the
+/// pool is below the busy threshold, and limited per lane above it.
 pub struct PoolAdmission {
-    call_present: Arc<KindGate>,
-    call_past: Arc<KindGate>,
-    inspector: Arc<KindGate>,
+    call_present: Arc<LaneGate>,
+    call_past: Arc<LaneGate>,
+    inspector: Arc<LaneGate>,
     inflight_total: AtomicUsize,
     relaxed_limit: usize,
 }
@@ -62,42 +71,55 @@ pub struct PoolAdmission {
 impl PoolAdmission {
     pub fn new(config: PoolConfig) -> Self {
         Self {
-            call_present: Arc::new(KindGate::new(EvmKind::CallPresent, config.call_present_limit())),
-            call_past: Arc::new(KindGate::new(EvmKind::CallPast, config.call_past_limit)),
-            inspector: Arc::new(KindGate::new(EvmKind::Inspect, config.inspector_limit)),
+            call_present: Arc::new(LaneGate::new(Lane::CallPresent, config.call_present_limit())),
+            call_past: Arc::new(LaneGate::new(Lane::CallPast, config.call_past_limit)),
+            inspector: Arc::new(LaneGate::new(Lane::Inspector, config.inspector_limit)),
             inflight_total: AtomicUsize::new(0),
             relaxed_limit: config.relaxed_limit(),
         }
     }
 
-    fn gate(&self, kind: EvmKind) -> &Arc<KindGate> {
-        match kind {
-            EvmKind::CallPresent => &self.call_present,
-            EvmKind::CallPast => &self.call_past,
-            EvmKind::Inspect => &self.inspector,
-            EvmKind::Transaction => unreachable!("transaction execution is not managed by the unified EVM pool"),
+    fn gate(&self, lane: Lane) -> &Arc<LaneGate> {
+        match lane {
+            Lane::CallPresent => &self.call_present,
+            Lane::CallPast => &self.call_past,
+            Lane::Inspector => &self.inspector,
         }
     }
 
-    /// Admits a task of the kind: immediately while the pool is below the busy threshold (even above
-    /// the kind's limit), blocking on the kind's limit otherwise. Returns an error on shutdown.
-    pub fn acquire(self: &Arc<Self>, kind: EvmKind) -> Result<PoolPermit, StateError> {
+    /// Admits a call task to the lane of the state it targets: immediately while the pool is below
+    /// the busy threshold (even above the lane's limit), blocking on the lane's limit otherwise.
+    /// Returns an error on shutdown.
+    pub fn acquire(self: &Arc<Self>, target_state: TargetState) -> Result<PoolPermit, StateError> {
+        let lane = match target_state {
+            TargetState::Pending | TargetState::Latest | TargetState::LatestPinned(_) => Lane::CallPresent,
+            TargetState::Past(_) => Lane::CallPast,
+        };
+        self.acquire_lane(lane)
+    }
+
+    /// Admits an inspection task; see [`PoolAdmission::acquire`].
+    pub fn acquire_inspect(self: &Arc<Self>) -> Result<PoolPermit, StateError> {
+        self.acquire_lane(Lane::Inspector)
+    }
+
+    fn acquire_lane(self: &Arc<Self>, lane: Lane) -> Result<PoolPermit, StateError> {
         if self.inflight_total.load(Ordering::Relaxed) < self.relaxed_limit {
-            metrics::inc_executor_pool_relaxed_admissions(kind);
-            self.gate(kind).admit_relaxed();
+            metrics::inc_executor_pool_relaxed_admissions(lane);
+            self.gate(lane).admit_relaxed();
         } else {
-            self.gate(kind).admit_throttled()?;
+            self.gate(lane).admit_throttled()?;
         }
         self.inflight_total.fetch_add(1, Ordering::Relaxed);
         Ok(PoolPermit {
             admission: Arc::clone(self),
-            kind,
+            lane,
         })
     }
 
     /// Releases a slot taken by [`PoolAdmission::acquire`].
-    fn release(&self, kind: EvmKind) {
-        self.gate(kind).release();
+    fn release(&self, lane: Lane) {
+        self.gate(lane).release();
         self.inflight_total.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -105,19 +127,19 @@ impl PoolAdmission {
 /// Admission slot of a task in the unified EVM pool, released on drop.
 pub struct PoolPermit {
     admission: Arc<PoolAdmission>,
-    kind: EvmKind,
+    lane: Lane,
 }
 
 impl PoolPermit {
-    /// Kind of the task holding the permit.
-    pub(crate) fn evm_kind(&self) -> EvmKind {
-        self.kind
+    /// Lane of the pool the task holding the permit was admitted to.
+    pub(crate) fn lane(&self) -> Lane {
+        self.lane
     }
 }
 
 impl Drop for PoolPermit {
     fn drop(&mut self) {
-        self.admission.release(self.kind);
+        self.admission.release(self.lane);
     }
 }
 
@@ -128,6 +150,7 @@ mod tests {
 
     use super::*;
     use crate::GlobalState;
+    use crate::eth::types::BlockNumber;
 
     fn admission(workers: usize, busy_threshold: usize, call_past_limit: usize) -> Arc<PoolAdmission> {
         let config = PoolConfig {
@@ -140,33 +163,33 @@ mod tests {
         Arc::new(PoolAdmission::new(config))
     }
 
-    /// Spawns a thread acquiring a permit of the kind; returns a channel the thread signals on completion.
-    fn spawn_acquire(admission: &Arc<PoolAdmission>, kind: EvmKind) -> mpsc::Receiver<()> {
+    /// Spawns a thread acquiring a call-past permit; returns a channel the thread signals on completion.
+    fn spawn_acquire(admission: &Arc<PoolAdmission>) -> mpsc::Receiver<()> {
         let (tx, rx) = mpsc::channel();
         let admission = Arc::clone(admission);
         std::thread::spawn(move || {
-            let _permit = admission.acquire(kind);
+            let _permit = admission.acquire(TargetState::Past(BlockNumber::ZERO));
             let _ = tx.send(());
         });
         rx
     }
 
     #[test]
-    fn test_relaxed_admission_above_kind_limit() {
-        // busy threshold of 80% of 10 workers: any kind is admitted while total in-flight < 8
+    fn test_relaxed_admission_above_lane_limit() {
+        // busy threshold of 80% of 10 workers: any lane is admitted while total in-flight < 8
         let admission = admission(10, 80, 1);
-        let permits: Vec<_> = (0..5).map(|_| admission.acquire(EvmKind::CallPast).unwrap()).collect();
+        let permits: Vec<_> = (0..5).map(|_| admission.acquire(TargetState::Past(BlockNumber::ZERO)).unwrap()).collect();
         assert_eq!(permits.len(), 5);
     }
 
     #[test]
-    fn test_throttled_admission_blocks_at_kind_limit() {
-        // threshold 80% of 1 worker: relaxed limit 0, so every admission checks the kind limit
+    fn test_throttled_admission_blocks_at_lane_limit() {
+        // threshold 80% of 1 worker: relaxed limit 0, so every admission checks the lane limit
         let admission = admission(1, 80, 1);
 
-        let first = admission.acquire(EvmKind::CallPast).unwrap();
+        let first = admission.acquire(TargetState::Past(BlockNumber::ZERO)).unwrap();
 
-        let rx = spawn_acquire(&admission, EvmKind::CallPast);
+        let rx = spawn_acquire(&admission);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block while the limit is held");
 
         drop(first);
@@ -174,19 +197,19 @@ mod tests {
     }
 
     #[test]
-    fn test_relaxed_admissions_count_toward_kind_limit() {
+    fn test_relaxed_admissions_count_toward_lane_limit() {
         // bypass executions must already be accounted for when throttling starts
         let admission = admission(10, 80, 2);
 
         // 3 call-past tasks bypass the limit of 2 while total in-flight < 8
-        let mut permits: Vec<_> = (0..3).map(|_| admission.acquire(EvmKind::CallPast).unwrap()).collect();
+        let mut permits: Vec<_> = (0..3).map(|_| admission.acquire(TargetState::Past(BlockNumber::ZERO)).unwrap()).collect();
 
-        // saturate the pool to the relaxed limit with inspector tasks
-        let saturating: Vec<_> = (0..5).map(|_| admission.acquire(EvmKind::Inspect).unwrap()).collect();
+        // saturate the pool to the relaxed limit with inspection tasks
+        let saturating: Vec<_> = (0..5).map(|_| admission.acquire_inspect().unwrap()).collect();
         assert_eq!(permits.len() + saturating.len(), 8);
 
-        // new call-past tasks are throttled and the kind is already over its limit
-        let rx = spawn_acquire(&admission, EvmKind::CallPast);
+        // new call-past tasks are throttled and the lane is already over its limit
+        let rx = spawn_acquire(&admission);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block while over the limit");
 
         // still over the limit after releasing one bypass permit
@@ -205,10 +228,10 @@ mod tests {
     fn test_throttled_admission_fails_on_shutdown() {
         let admission = admission(10, 80, 1);
 
-        let _first = admission.acquire(EvmKind::CallPast).unwrap();
-        let saturating: Vec<_> = (0..7).map(|_| admission.acquire(EvmKind::Inspect).unwrap()).collect();
+        let _first = admission.acquire(TargetState::Past(BlockNumber::ZERO)).unwrap();
+        let saturating: Vec<_> = (0..7).map(|_| admission.acquire_inspect().unwrap()).collect();
 
-        let rx = spawn_acquire(&admission, EvmKind::CallPast);
+        let rx = spawn_acquire(&admission);
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "must block while over the limit");
 
         GlobalState::shutdown_from("test", "test_throttled_admission_returns_none_on_shutdown");

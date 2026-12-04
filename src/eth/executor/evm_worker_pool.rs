@@ -12,11 +12,11 @@ use crate::eth::executor::ExecutionMetrics;
 use crate::eth::executor::ExecutorConfig;
 use crate::eth::executor::ExecutorError;
 use crate::eth::executor::evm::Evm;
-use crate::eth::executor::evm::EvmKind;
 use crate::eth::executor::evm::RevmResultAndState;
 use crate::eth::executor::evm::types::CallExecutionInput;
 use crate::eth::executor::evm::types::EvmInput;
 use crate::eth::executor::evm::types::InspectorInput;
+use crate::eth::executor::pool_admission::Lane;
 use crate::eth::executor::pool_admission::PoolAdmission;
 use crate::eth::executor::pool_admission::PoolPermit;
 use crate::eth::storage::StratusStorage;
@@ -53,9 +53,9 @@ impl EvmWorkerPool {
             });
         }
 
-        // initialize the gauges so every kind series exists from startup
-        for kind in [EvmKind::CallPresent, EvmKind::CallPast, EvmKind::Inspect] {
-            metrics::set_executor_workers_busy(0, kind);
+        // initialize the gauges so every lane series exists from startup
+        for lane in [Lane::CallPresent, Lane::CallPast, Lane::Inspector] {
+            metrics::set_executor_workers_busy(0, lane);
         }
         metrics::set_executor_workers_total(pool_config.evm_workers as u64);
 
@@ -94,7 +94,7 @@ impl EvmWorkerPool {
 
     /// Creates a call task, acquiring an admission slot for it. Fails when the pool is shutting down.
     fn call_task(&self, task: ExecutionTask<CallExecutionInput>) -> Result<PoolTask, StateError> {
-        let permit = self.admission.acquire(task.input.evm_kind())?;
+        let permit = self.admission.acquire(task.input.target_state())?;
         Ok(PoolTask {
             span: Span::current(),
             permit,
@@ -104,7 +104,7 @@ impl EvmWorkerPool {
 
     /// Creates an inspection task, acquiring an admission slot for it. Fails when the pool is shutting down.
     fn inspect_task(&self, task: InspectionTask) -> Result<PoolTask, StateError> {
-        let permit = self.admission.acquire(EvmKind::Inspect)?;
+        let permit = self.admission.acquire_inspect()?;
         Ok(PoolTask {
             span: Span::current(),
             permit,
@@ -159,7 +159,7 @@ impl PoolTask {
     fn execute(self, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
         let Self { span, permit, task } = self;
         let _enter = span.enter();
-        let _busy = permit.evm_kind().mark_executor_pool_busy();
+        let _busy = permit.lane().mark_executor_pool_busy();
 
         catch_unwind(AssertUnwindSafe(move || match task {
             PoolTaskKind::Call(task) => task.execute(evm),
