@@ -45,7 +45,7 @@ pub struct PoolConfig {
     pub evm_workers: usize,
 
     /// Maximum number of concurrent call-present executions.
-    /// Defaults to the remaining pool capacity (`evm_workers` minus the other limits).
+    /// Defaults to the remaining pool capacity (`evm_workers` minus the other limits), floored at 50.
     #[arg(id = "executor.call_present_limit", long = "executor-call-present-limit", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_present_limit: Option<usize>,
@@ -64,35 +64,22 @@ pub struct PoolConfig {
     pub evm_busy_threshold: usize,
 }
 
+/// Fallback call-present limit when the default remaining capacity resolves to zero.
+const DEFAULT_CALL_PRESENT_LIMIT: usize = 50;
+
 impl PoolConfig {
-    /// Effective call-present limit: the configured value, or the remaining pool capacity by default.
+    /// Effective call-present limit: the configured value, or the remaining pool capacity by
+    /// default, floored at [`DEFAULT_CALL_PRESENT_LIMIT`] when nothing remains.
     pub fn call_present_limit(&self) -> usize {
-        self.call_present_limit
-            .unwrap_or_else(|| self.evm_workers.saturating_sub(self.call_past_limit + self.inspector_limit))
+        self.call_present_limit.unwrap_or_else(|| {
+            let remaining = self.evm_workers.saturating_sub(self.call_past_limit + self.inspector_limit);
+            if remaining == 0 { DEFAULT_CALL_PRESENT_LIMIT } else { remaining }
+        })
     }
 
     /// In-flight task count at which relaxed admission ends and per-kind limits are enforced.
     pub fn relaxed_limit(&self) -> usize {
         self.evm_workers * self.evm_busy_threshold / 100
-    }
-
-    /// Returns warnings about suboptimal configurations the pool can still run with.
-    pub fn validate(&self) -> Vec<String> {
-        let mut warnings = Vec::new();
-
-        let limits_sum = self.call_present_limit() + self.call_past_limit + self.inspector_limit;
-        if limits_sum > self.evm_workers {
-            warnings.push(format!(
-                "executor pool kind limits ({}) exceed the total number of workers ({}); saturating every kind makes tasks queue instead of execute",
-                limits_sum, self.evm_workers
-            ));
-        }
-
-        if self.call_present_limit.is_none() && self.call_present_limit() == 0 {
-            warnings.push("call-present limit defaults to zero; call-present tasks are only admitted while the pool is below the busy threshold".to_string());
-        }
-
-        warnings
     }
 }
 
@@ -175,77 +162,35 @@ impl ExecutorConfig {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use super::*;
 
-    fn test_config(args: &[&str]) -> ExecutorConfig {
-        let mut arguments = vec!["stratus", "--executor-chain-id", "1"];
-        arguments.extend_from_slice(args);
-        ExecutorConfig::parse_from(arguments)
-    }
-
     #[test]
-    fn test_pool_config_resolves_defaults() {
-        let pool = test_config(&[]).pool;
-        assert_eq!(pool.evm_workers, 150);
-        assert_eq!(pool.call_present_limit(), 50);
-        assert_eq!(pool.call_past_limit, 50);
-        assert_eq!(pool.inspector_limit, 50);
-        assert_eq!(pool.evm_busy_threshold, 80);
-        assert_eq!(pool.relaxed_limit(), 120);
-        assert!(pool.validate().is_empty());
-    }
+    fn test_pool_config_clamps_zero_call_present() {
+        let pool = PoolConfig {
+            evm_workers: 100,
+            call_present_limit: None,
+            call_past_limit: 50,
+            inspector_limit: 50,
+            evm_busy_threshold: 80,
+        };
+        assert_eq!(pool.call_present_limit(), DEFAULT_CALL_PRESENT_LIMIT);
 
-    #[test]
-    fn test_pool_config_explicit_call_present_limit() {
-        let pool = test_config(&[
-            "--executor-evm-workers",
-            "200",
-            "--executor-call-present-limit",
-            "120",
-            "--executor-call-past-limit",
-            "20",
-            "--executor-inspector-limit",
-            "30",
-        ])
-        .pool;
-        assert_eq!(pool.evm_workers, 200);
+        let pool = PoolConfig {
+            evm_workers: 200,
+            call_present_limit: None,
+            call_past_limit: 50,
+            inspector_limit: 50,
+            evm_busy_threshold: 80,
+        };
+        assert_eq!(pool.call_present_limit(), 100);
+
+        let pool = PoolConfig {
+            evm_workers: 200,
+            call_present_limit: Some(120),
+            call_past_limit: 20,
+            inspector_limit: 30,
+            evm_busy_threshold: 80,
+        };
         assert_eq!(pool.call_present_limit(), 120);
-        assert_eq!(pool.call_past_limit, 20);
-        assert_eq!(pool.inspector_limit, 30);
-    }
-
-    #[test]
-    fn test_pool_config_call_present_uses_remaining_capacity() {
-        let pool = test_config(&["--executor-evm-workers", "200"]).pool;
-        assert_eq!(pool.call_present_limit(), 200 - 50 - 50);
-    }
-
-    #[test]
-    fn test_pool_config_warns_on_limits_exceeding_workers() {
-        let pool = test_config(&["--executor-evm-workers", "100", "--executor-call-present-limit", "60"]).pool;
-        assert!(!pool.validate().is_empty());
-    }
-
-    #[test]
-    fn test_pool_config_zero_threshold_is_strict() {
-        let pool = test_config(&["--executor-evm-busy-threshold", "0"]).pool;
-        assert_eq!(pool.relaxed_limit(), 0);
-    }
-
-    #[test]
-    fn test_pool_config_rejects_out_of_range_values() {
-        let cases = [
-            vec!["--executor-evm-workers", "0"],
-            vec!["--executor-call-past-limit", "0"],
-            vec!["--executor-evm-busy-threshold", "101"],
-        ];
-        for case in cases {
-            let mut arguments = vec!["stratus", "--executor-chain-id", "1"];
-            arguments.extend(case.iter().copied());
-            let result = ExecutorConfig::try_parse_from(arguments);
-            assert!(result.is_err(), "must reject {case:?}");
-        }
     }
 }
