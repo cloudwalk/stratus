@@ -3,25 +3,24 @@ use stratus_metrics::ToMetricLabelValue;
 use stratus_metrics::dec_executor_workers_busy;
 use stratus_metrics::inc_executor_workers_busy;
 
-use crate::eth::executor::EvmKind;
+use crate::eth::executor::pool_admission::Lane;
 
 // -----------------------------------------------------------------------------
-// EvmKind metric labels
+// Executor pool lane metric labels
 // -----------------------------------------------------------------------------
 
-impl ToMetricLabelValue for EvmKind {
+impl ToMetricLabelValue for Lane {
     fn to_metric_label_value(&self) -> MetricLabelValue {
         (*self).into()
     }
 }
 
-impl From<EvmKind> for MetricLabelValue {
-    fn from(value: EvmKind) -> Self {
+impl From<Lane> for MetricLabelValue {
+    fn from(value: Lane) -> Self {
         let label = match value {
-            EvmKind::Transaction => "transaction",
-            EvmKind::CallPresent => "call_present",
-            EvmKind::CallPast => "call_past",
-            EvmKind::Inspect => "inspector",
+            Lane::CallPresent => "call_present",
+            Lane::CallPast => "call_past",
+            Lane::Inspector => "inspector",
         };
         Self::Some(label.to_owned())
     }
@@ -31,21 +30,21 @@ impl From<EvmKind> for MetricLabelValue {
 // Executor pool busy workers gauge
 // -----------------------------------------------------------------------------
 
-impl EvmKind {
-    /// Marks a worker in the given executor pool as busy by atomically incrementing the `executor_workers_busy` gauge.
+impl Lane {
+    /// Marks a worker of the given executor pool lane as busy by atomically incrementing the `executor_workers_busy` gauge.
     /// Returns a guard that atomically decrements the gauge when dropped.
     pub fn mark_executor_pool_busy(&self) -> BusyGuard {
         inc_executor_workers_busy(1, *self);
         BusyGuard(*self)
     }
 
-    /// Marks a worker in the given executor pool as free by atomically decrementing the `executor_workers_busy` gauge.
+    /// Marks a worker of the given executor pool lane as free by atomically decrementing the `executor_workers_busy` gauge.
     fn mark_executor_pool_free(&self) {
         dec_executor_workers_busy(1, *self);
     }
 }
 
-pub struct BusyGuard(EvmKind);
+pub struct BusyGuard(Lane);
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {

@@ -10,7 +10,6 @@ use tracing::Span;
 
 #[cfg(feature = "metrics")]
 use crate::eth::codegen;
-use crate::eth::executor::EvmKind;
 use crate::eth::executor::ExecutionMetrics;
 use crate::eth::executor::ExecutionResult;
 use crate::eth::executor::ExecutorConfig;
@@ -50,7 +49,7 @@ impl TransactionWorker {
         let config = *config;
 
         let thread = spawn_thread(TASK_NAME, move || {
-            let mut evm = Evm::new(Arc::clone(&storage), &config, EvmKind::Transaction);
+            let mut evm = Evm::new(Arc::clone(&storage), &config, false);
 
             loop {
                 let task = match task_rx.recv() {
@@ -66,7 +65,7 @@ impl TransactionWorker {
                 };
                 if let Err(StratusError::Executor(ExecutorError::Panic { err: panic_err })) = task.execute(&storage, &miner, &mut evm) {
                     tracing::error!(?panic_err, "executor panicked; recreating EVM");
-                    evm = Evm::new(Arc::clone(&storage), &config, EvmKind::Transaction);
+                    evm = Evm::new(Arc::clone(&storage), &config, false);
                 }
             }
         });
@@ -111,7 +110,7 @@ impl TransactionWorker {
     fn execute_local_transaction_attempts(
         storage: &StratusStorage,
         miner: &Miner,
-        evm: &mut Evm<TransactionExecutionInput>,
+        evm: &mut Evm,
         tx_input: TransactionInput,
         journal_record: Option<JournalRecord>,
         max_attempts: usize,
@@ -172,7 +171,7 @@ impl TransactionTask {
         }
     }
 
-    fn execute(self, storage: &StratusStorage, miner: &Miner, evm: &mut Evm<TransactionExecutionInput>) -> anyhow::Result<(), StratusError> {
+    fn execute(self, storage: &StratusStorage, miner: &Miner, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
         let Self { span, kind } = self;
         let _enter = span.enter();
 
