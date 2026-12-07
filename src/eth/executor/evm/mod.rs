@@ -51,16 +51,12 @@ pub type RevmResultAndState = ExecResultAndState<RevmExecResult>;
 pub struct Evm {
     evm: GeneralRevm<RevmSession>,
 
-    /// Executor EVM settings: each execution resolves its gas limit from the input's profile, and
-    /// inspections reexecute transactions at the transaction limit even when running on a call EVM.
+    /// Executor EVM settings, kept so inspections can reexecute transactions at the transaction limit.
     evm_config: EvmConfig,
 }
 
 impl Evm {
     /// Creates a new instance of the Evm.
-    ///
-    /// No profile is fixed here: each execution takes its gas limit and validation checks from
-    /// the input's [`EvmInput::IS_CALL`].
     pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
         tracing::info!(?config, "creating revm");
 

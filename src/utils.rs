@@ -91,8 +91,7 @@ where
         }
     }
 
-    /// Acquires a permit, blocking while none are available and returning a permit released on
-    /// drop. Returns an error when the application starts shutting down.
+    /// Acquires a permit, blocking while none are available. Returns an error on shutdown.
     pub fn acquire(&self) -> Result<Permit<T>, StateError> {
         self.acquire_slot()?;
         Ok(Permit { sem: Arc::clone(&self.sem) })

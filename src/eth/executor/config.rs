@@ -37,10 +37,10 @@ pub struct ExecutorConfig {
     pub evm: EvmConfig,
 }
 
-/// Configuration of the unified EVM worker pool: one shared set of workers serving every execution kind.
+/// Configuration of the unified EVM worker pool.
 #[derive(Parser, DebugAsJson, Clone, Copy, serde::Serialize)]
 pub struct PoolConfig {
-    /// Total number of EVM workers in the unified pool, shared by every execution kind.
+    /// Total number of EVM workers in the pool.
     #[arg(id = "executor.evm_workers", long = "executor-evm-workers", default_value_t = 150, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub evm_workers: usize,
 

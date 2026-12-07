@@ -117,17 +117,16 @@ impl BlockEnvExt for BlockEnv {
     }
 }
 
-/// Applies an execution profile: call inputs use the call gas limit and skip the nonce, EIP-3607
-/// and chain-id checks; transaction inputs enforce them.
+/// Applies an execution profile: call inputs skip the nonce, EIP-3607 and chain-id checks;
+/// transaction inputs enforce them.
 pub fn apply_input_profile<DB: Database, I>(evm: &mut GeneralRevm<DB, I>, is_call: bool) {
     evm.cfg.tx_chain_id_check = !is_call;
     evm.cfg.disable_nonce_check = is_call;
     evm.cfg.disable_eip3607 = is_call;
 }
 
-/// Builds a revm EVM with the strict transaction profile: the nonce, EIP-3607 and chain-id checks
-/// are enforced. Call-flavored executions reconfigure the profile per input at execution time
-/// with [`apply_input_profile`].
+/// Builds a revm EVM that enforces the nonce, EIP-3607 and chain-id checks; call executions
+/// relax them per input with [`apply_input_profile`].
 pub fn create_evm<DB: Database>(chain_id: u64, spec: SpecId, db: DB) -> GeneralRevm<DB> {
     let ctx = Context::new(db, spec)
         .modify_cfg_chained(|cfg_env| {

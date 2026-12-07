@@ -20,16 +20,16 @@ pub(crate) enum GateLabel {
     Inspector,
 }
 
-/// Admission gate of one pool lane (calls against present state, calls against past state,
-/// inspections), counting in-flight tasks admitted by both the relaxed and throttled paths.
+/// Admission gate of one pool lane, counting in-flight tasks admitted by both the relaxed and
+/// throttled paths.
 struct Gate {
     label: GateLabel,
     semaphore: Semaphore<i32>,
 }
 
 impl Gate {
+    /// Initializes the gauges so the lane series exist from startup.
     fn new(label: GateLabel, limit: usize) -> Self {
-        // initialize the gauges so the lane series exist from startup
         metrics::set_executor_pool_inflight(0, label);
         metrics::set_executor_workers_busy(0, label);
         Self {
@@ -38,13 +38,11 @@ impl Gate {
         }
     }
 
-    /// Relaxed admission: increments the in-flight count without checking the limit.
     fn admit_relaxed(&self) {
         self.semaphore.admit_relaxed();
         metrics::inc_executor_pool_inflight(1, self.label);
     }
 
-    /// Throttled admission: blocks until the lane's in-flight count drops below its limit.
     /// Returns an error when the application starts shutting down.
     fn admit_throttled(&self) -> Result<(), StateError> {
         metrics::inc_executor_pool_waiting(1, self.label);
@@ -55,7 +53,6 @@ impl Gate {
         Ok(())
     }
 
-    /// Releases an admission slot of the lane.
     fn release(&self) {
         self.semaphore.release_slot();
         metrics::dec_executor_pool_inflight(1, self.label);
@@ -83,9 +80,7 @@ impl PoolAdmission {
         }
     }
 
-    /// Admits a call task to the gate of the state it targets: immediately while the pool is below
-    /// the busy threshold (even above the lane's limit), blocking on the lane's limit otherwise.
-    /// Returns an error on shutdown.
+    /// Admits a call task to the gate of the state it targets.
     pub fn acquire(self: &Arc<Self>, target_state: TargetState) -> Result<PoolPermit, StateError> {
         let gate = match target_state {
             TargetState::Pending | TargetState::Latest | TargetState::LatestPinned(_) => &self.call_present,
@@ -113,7 +108,6 @@ impl PoolAdmission {
         })
     }
 
-    /// Releases a slot taken by [`PoolAdmission::acquire`].
     fn release(&self, gate: &Gate) {
         gate.release();
         self.inflight_total.fetch_sub(1, Ordering::Relaxed);

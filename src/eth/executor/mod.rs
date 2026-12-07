@@ -91,7 +91,7 @@ impl Executor {
         tracing::info!("executor shut down");
     }
 
-    /// Acquires a warmup slot, tracking the semaphore metrics. Returns an error on shutdown.
+    /// Returns an error on shutdown.
     fn acquire_warmup(&self) -> Result<WarmupPermit, StratusError> {
         metrics::inc_executor_local_transaction_semaphore_waiting(1);
         let permit = self
@@ -204,7 +204,7 @@ impl Executor {
     }
 }
 
-/// Warmup permit of a local transaction, tracking the permit holders metric.
+/// Tracks the permit holders metric while a local transaction is warmed up.
 struct WarmupPermit {
     _permit: Permit<usize>,
 }
