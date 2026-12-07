@@ -7,29 +7,40 @@ use stratus_metrics as metrics;
 use crate::eth::executor::config::PoolConfig;
 use crate::eth::types::StateError;
 use crate::eth::types::TargetState;
+use crate::infra::metrics::BusyGuard;
+use crate::infra::metrics::mark_executor_pool_busy;
 use crate::utils::Semaphore;
+
+/// Metric label of one pool gate: calls against present state, calls against past state and
+/// inspections are limited and measured separately.
+#[derive(Clone, Copy)]
+pub(crate) enum GateLabel {
+    CallPresent,
+    CallPast,
+    Inspector,
+}
 
 /// Admission gate of one pool lane (calls against present state, calls against past state,
 /// inspections), counting in-flight tasks admitted by both the relaxed and throttled paths.
 struct Gate {
-    label: &'static str,
-    gate: Semaphore<i32>,
+    label: GateLabel,
+    semaphore: Semaphore<i32>,
 }
 
 impl Gate {
-    fn new(label: &'static str, limit: usize) -> Self {
+    fn new(label: GateLabel, limit: usize) -> Self {
         // initialize the gauges so the lane series exist from startup
         metrics::set_executor_pool_inflight(0, label);
         metrics::set_executor_workers_busy(0, label);
         Self {
             label,
-            gate: Semaphore::new(limit as i32),
+            semaphore: Semaphore::new(limit as i32),
         }
     }
 
     /// Relaxed admission: increments the in-flight count without checking the limit.
     fn admit_relaxed(&self) {
-        self.gate.admit_relaxed();
+        self.semaphore.admit_relaxed();
         metrics::inc_executor_pool_inflight(1, self.label);
     }
 
@@ -37,7 +48,7 @@ impl Gate {
     /// Returns an error when the application starts shutting down.
     fn admit_throttled(&self) -> Result<(), StateError> {
         metrics::inc_executor_pool_waiting(1, self.label);
-        let admission = self.gate.acquire_slot();
+        let admission = self.semaphore.acquire_slot();
         metrics::dec_executor_pool_waiting(1, self.label);
         admission?;
         metrics::inc_executor_pool_inflight(1, self.label);
@@ -46,7 +57,7 @@ impl Gate {
 
     /// Releases an admission slot of the lane.
     fn release(&self) {
-        self.gate.release_slot();
+        self.semaphore.release_slot();
         metrics::dec_executor_pool_inflight(1, self.label);
     }
 }
@@ -64,9 +75,9 @@ pub struct PoolAdmission {
 impl PoolAdmission {
     pub fn new(config: PoolConfig) -> Self {
         Self {
-            call_present: Arc::new(Gate::new("call_present", config.call_present_limit())),
-            call_past: Arc::new(Gate::new("call_past", config.call_past_limit)),
-            inspector: Arc::new(Gate::new("inspector", config.inspector_limit)),
+            call_present: Arc::new(Gate::new(GateLabel::CallPresent, config.call_present_limit())),
+            call_past: Arc::new(Gate::new(GateLabel::CallPast, config.call_past_limit)),
+            inspector: Arc::new(Gate::new(GateLabel::Inspector, config.inspector_limit)),
             inflight_total: AtomicUsize::new(0),
             relaxed_limit: config.relaxed_limit(),
         }
@@ -116,9 +127,9 @@ pub struct PoolPermit {
 }
 
 impl PoolPermit {
-    /// Metric label of the pool lane the task holding the permit was admitted to.
-    pub(crate) fn lane_label(&self) -> &'static str {
-        self.gate.label
+    /// Marks a worker of the pool lane this permit was admitted to as busy for the duration of the guard.
+    pub(crate) fn mark_busy(&self) -> BusyGuard {
+        mark_executor_pool_busy(self.gate.label)
     }
 }
 

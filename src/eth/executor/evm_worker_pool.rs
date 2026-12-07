@@ -22,7 +22,6 @@ use crate::eth::storage::StratusStorage;
 use crate::eth::types::StratusError;
 use crate::eth::types::UnexpectedError;
 use crate::ext::spawn_thread;
-use crate::infra::metrics::mark_executor_pool_busy;
 use crate::infra::tracing::warn_task_tx_closed;
 
 /// Total capacity of the unified EVM pool task queue.
@@ -129,7 +128,7 @@ impl QueuedTask {
     fn execute(self, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
         let Self { span, permit, kind } = self;
         let _enter = span.enter();
-        let _busy = mark_executor_pool_busy(permit.lane_label());
+        let _busy = permit.mark_busy();
 
         catch_unwind(AssertUnwindSafe(move || match kind {
             QueuedTaskKind::Call(task) => task.execute(evm),
