@@ -3,7 +3,6 @@ use stratus_macros::ErrorCode;
 use crate::eth::executor::TransactionExecutionInput;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::types::BlockNumber;
-use crate::eth::types::ErrorCode;
 
 #[derive(Debug, thiserror::Error, strum::EnumProperty, strum::IntoStaticStr, ErrorCode)]
 #[major_error_code = 3000]
@@ -46,4 +45,8 @@ pub enum StorageError {
     #[error("unexpected storage error: {msg}")]
     #[error_code = 9]
     Unexpected { msg: String },
+
+    #[error("transaction journal error: {err}")]
+    #[error_code = 10]
+    Journal { err: anyhow::Error },
 }

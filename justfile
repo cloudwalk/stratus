@@ -96,13 +96,7 @@ stratus *args="":
 
 # Bin: Stratus main service as leader
 stratus-test *args="":
-    #!/bin/bash
-    source <(just coverage-env)
-    echo "leader features: dev"
-    cargo build {{profile_flag}} --features dev
-    just _wait_for_rocksdb_lock "$@" || exit 1
-    cargo run {{profile_flag}} --bin stratus --features dev -- --leader --rocks-cf-size-metrics-interval 30s {{args}} > stratus.log &
-    just _wait_for_stratus
+    just _start_test_node leader 3000 stratus.log config/stratus.local.toml {{args}}
 
 # Bin: Stratus main service as leader while performing memory-profiling, producing a heap dump every 2^32 allocated bytes (~4gb)
 # To produce a flamegraph of the memory usage use jeprof:
@@ -117,35 +111,22 @@ stratus-follower *args="":
 
 # Bin: Stratus main service as follower
 stratus-follower-test *args="":
-    #!/bin/bash
-    source <(just coverage-env)
-    echo "follower features: dev"
-    cargo build {{profile_flag}} --features dev
-    just _wait_for_rocksdb_lock "$@" || exit 1
-    cargo run {{profile_flag}} --bin stratus --features dev -- --config config/stratus-follower.toml --follower --rocks-cf-size-metrics-interval 30s {{args}} -a 0.0.0.0:3001 > stratus_follower.log &
-    just _wait_for_stratus 3001
+    just _start_test_node follower 3001 stratus_follower.log config/stratus-follower.toml {{args}}
 
 # Bin: Stratus main service as fake leader (imports blocks like a follower, executes/mines locally like a leader)
 stratus-fake-leader-test *args="":
-    #!/bin/bash
-    source <(just coverage-env)
-    FEATURES="dev"
-    echo "fake-leader features: " $FEATURES
-    cargo build {{profile_flag}} --features $FEATURES
-    just _wait_for_rocksdb_lock "$@" || exit 1
-    cargo run {{profile_flag}} --bin stratus --features $FEATURES -- --config config/stratus-follower.toml --fake-leader --rocks-cf-size-metrics-interval 30s {{args}} -a 0.0.0.0:3001 > stratus_fake_leader.log &
-    just _wait_for_stratus 3001
+    just _start_test_node fake-leader 3001 stratus_fake_leader.log config/stratus-follower.toml {{args}}
 
 # ------------------------------------------------------------------------------
 # Test tasks
 # ------------------------------------------------------------------------------
-# Test: run rust tests
+# Test: run rust tests; set COVERAGE=1 to collect and report llvm-cov coverage
 test:
     #!/bin/bash
     source <(just coverage-env)
     cargo test --workspace {{profile_flag}} || exit 1
 
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
         cargo llvm-cov report {{profile_flag}} --lcov --output-path target/llvm-cov/reports/rust_tests.info --ignore-filename-regex data_migration.rs
@@ -156,11 +137,11 @@ test:
 test-doc name="":
     cargo test {{name}} --doc
 
-# Runs tests with coverage and kills stratus after
+# Runs tests and kills stratus after; set COVERAGE=1 to collect and report llvm-cov coverage
 run-test recipe="" *args="":
     #!/bin/bash
     echo "Running test {{recipe}}"
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         cargo llvm-cov clean --workspace
     fi
     source <(just coverage-env)
@@ -171,7 +152,7 @@ run-test recipe="" *args="":
     killport 3001 -s sigterm
     echo "Sleeping for 10 seconds"
     sleep 10
-    if command -v cargo-llvm-cov >/dev/null 2>&1; then
+    if [ "${COVERAGE:-}" = "1" ] && command -v cargo-llvm-cov >/dev/null 2>&1; then
         echo "Generating reports"
         mkdir -p target/llvm-cov/reports
         cargo llvm-cov report {{profile_flag}} --html --ignore-filename-regex data_migration.rs
@@ -306,9 +287,9 @@ e2e-leader *extra-args="":
     echo "starting e2e-leader"
     # Leader doesn't need block changes flag, only follower does
     unset ENABLE_BLOCK_CHANGES_REPLICATION
-    RUST_BACKTRACE=1 RUST_LOG=info just stratus-test --block-mode 1s --rocks-path-prefix=temp_3000 {{extra-args}}
+    RUST_BACKTRACE=1 RUST_LOG=info just stratus-test --block-mode 1s {{extra-args}}
 
-e2e-follower test="brlc" use_block_changes_replication="false":
+e2e-follower test="brlc" use_block_changes_replication="false" *extra-args="":
     #!/bin/bash
     # the binary reads the replication mode from the CLI flag;
     # `_e2e-leader-follower-up-impl` still exports ENABLE_BLOCK_CHANGES_REPLICATION for the mocha tests
@@ -327,9 +308,9 @@ e2e-follower test="brlc" use_block_changes_replication="false":
             wait-service --tcp 0.0.0.0:29092 -- echo
             docker exec kafka kafka-topics --create --topic stratus-events --bootstrap-server localhost:29092 --partitions 1 --replication-factor 1
         fi
-        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test --rocks-path-prefix=temp_3001 $replication_flag --kafka-bootstrap-servers {{kafka_bootstrap_servers}} --kafka-topic stratus-events --kafka-client-id stratus-producer --kafka-security-protocol none
+        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test $replication_flag --kafka-bootstrap-servers {{kafka_bootstrap_servers}} --kafka-topic stratus-events --kafka-client-id stratus-producer --kafka-security-protocol none
     else
-        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test --rocks-path-prefix=temp_3001 $replication_flag
+        RUST_BACKTRACE=1 RUST_LOG=info just stratus-follower-test $replication_flag {{extra-args}}
     fi
 
 
@@ -418,6 +399,26 @@ e2e-leader-follower-pagination:
     just e2e-leader-follower-down
     exit $exit_code
 
+# E2E: Leader & Follower pagination, with the follower importing through the stratus-native response format
+# (the follower now always requests the stratus-native response format)
+e2e-leader-follower-pagination-stratus:
+    #!/bin/bash
+
+    # leader with a small response limit, forcing oversized importer responses to be paginated
+    just e2e-leader --max-response-size-bytes 8192
+
+    # follower importing through the stratus-native response format
+    just e2e-follower test/follower/e2e-pagination-stratus.test.ts false
+
+    cd e2e
+    if [ ! -d node_modules ]; then npm install; fi
+    npx hardhat test test/follower/e2e-pagination-stratus.test.ts --network stratus --bail
+    exit_code=$?
+    cd ..
+
+    just e2e-leader-follower-down
+    exit $exit_code
+
 # E2E: Leader & Follower pagination in block changes replication mode (stratus_getBlockWithChanges)
 e2e-leader-follower-pagination-changes:
     #!/bin/bash
@@ -488,7 +489,9 @@ e2e-leader-follower-down:
     fi
 
     # Delete data contents
-    rm -rf ./temp_*
+    just _wait_for_stratus_finish 3000
+    just _wait_for_stratus_finish 3001
+    rm -rf ./test-nodes
 
     # Delete zeppelin directory
     rm -rf ./e2e/cloudwalk-contracts/integration/.openzeppelin
@@ -496,7 +499,7 @@ e2e-leader-follower-down:
 # E2E: Fake Leader (imports from leader, executes/mines locally)
 e2e-fake-leader test="fake-leader":
     #!/bin/bash
-    RUST_BACKTRACE=1 RUST_LOG=info just stratus-fake-leader-test --rocks-path-prefix=temp_3001 -r http://0.0.0.0:3000/ -w ws://0.0.0.0:3000/
+    RUST_BACKTRACE=1 RUST_LOG=info just stratus-fake-leader-test -r http://0.0.0.0:3000/ -w ws://0.0.0.0:3000/
 
 _e2e-leader-fake-leader-up-impl test="fake-leader":
     #!/bin/bash
@@ -576,8 +579,12 @@ e2e-genesis:
     npx hardhat test test/genesis/genesis.test.ts --network stratus
     killport 3000 -s sigterm
 
+# Exports the llvm-cov instrumentation environment when COVERAGE=1
 coverage-env:
     #!/usr/bin/env bash
+    if [ "${COVERAGE:-}" != "1" ]; then
+        exit 0
+    fi
     if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
         exit 0
     fi

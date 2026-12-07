@@ -37,6 +37,12 @@ criteria = "safe-to-deploy"
 delta = "1.1.0 -> 2.3.0"
 notes = "No unsafe/FFI/transmute/ptr in added source lines; build=false in Cargo.toml (no build.rs). Only std::fs usage is in #[test] functions reading testdata fixtures via CARGO_MANIFEST_DIR (test-only). New optional borsh derive feature and alloy-* dep version bumps are churn/non-security. Source changes are EIP-7594/7843/7928 consensus types and receipt/transaction refactors — pure Rust types, no netwo"
 
+[[audits.alloy-consensus]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Largest change is new EIP-8141 support (TxEip8141, FrameReceiptEnvelope, tx-type 0x6): all intrinsic-gas and fee arithmetic uses saturating_add/saturating_mul/saturating_to (no overflow panics), and decode/validate enforce frame-count, blob-count (FUSAKA max), nonce-key, and signature-structure bounds. Consensus-critical fixes: 0x00-tagged legacy transactions and receipts are now rejected on all decode paths (legacy is untagged; accepting a 0x00 prefix would re-encode differently from the committed bytes), and sealed-block decoding now verifies the outer RLP header length, rejects fields past the payload boundary, and hardens the header-hash slice computation with checked_sub/get. The trait-method boilerplate (TxEip4844, Signed) was consolidated into the delegate_transaction! macro with identical semantics; u64 fields encode via the direct Encodable impl, which produces the same minimal-bytes RLP as the old U256::from(...) path."
+
 [[audits.alloy-consensus-any]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -55,17 +61,35 @@ criteria = "safe-to-deploy"
 delta = "1.0.41 -> 2.3.0"
 notes = "Diff only touches header.rs (adds optional EIP-7928/7843 fields, a saturating base_fee_per_gas serde adapter clamping >u64::MAX) and receipt/envelope.rs (drops redundant Clone bound); Cargo.toml bumps alloy deps + MSRV 1.94.1, adds bincode dev-dep. No unsafe/FFI/transmute/pointers/build.rs/network/fs/env in the diff — pure domain-type and serde logic plus tests."
 
+[[audits.alloy-consensus-any]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Two functional changes: try_into_header now delegates to into_header_with_defaults (same field mapping), and AnyReceiptEnvelope::typed_decode now rejects a literal 0x00 type prefix instead of treating it as legacy — this aligns decode with encode (legacy receipts are untagged), preventing a decoded 0x00-tagged receipt from re-encoding to different bytes than committed in the Merkle tree. Deserialization remains RLP-bounded."
+
 [[audits.alloy-dyn-abi]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "1.6.1"
 notes = 'Full review of 1.6.1. Pure-Rust no-std ABI/EIP-712 encode/decode crate (~8.7k LOC). build=false (no build script), no C FFI (only `extern crate alloc` + a parser re-export alias), no env/fs/net/process IO. Stratus enables only default features = ["std"] (arbitrary/eip712/debug off). Unsafe is minimal and sound: token.rs:190 reuses a Box<T> allocation via the canonical `Vec::from_raw_parts(Box::into_raw(t),1,1)` (len1/cap1) idiom for array-token decoding; coerce.rs:167 slices `get_unchecked(..l)` on a `[char;2]` with l in {1,2} set in the same branch (always in-bounds); remaining `unwrap_unchecked` calls follow exhaustive matches that guarantee Some (value.rs/ty.rs). The sole `from_utf8_unchecked` is gated behind the unused `arbitrary` feature (fuzzing) and is not in the deployed build. Deps are alloy siblings + serde/itoa/winnow. No capability surface beyond in-memory ABI parsing.'
 
+[[audits.alloy-dyn-abi]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = """Changes harden dynamic decoding of untrusted input: minimum_words sums use saturating_add/checked_mul, sequence decoding checks required words against remaining words before descending and calls reserve_elements/set_strict_head_words against the decoder's memory limit (with a regression test decoding usize::MAX length returning Overrun). Also adds DynSolValue::encode_topic/encode_topic_preimage (keccak256 over in-place indexed-event encoding) and switches interior sharing to Arc under target_has_atomic = "ptr". The arithmetic hardening reduces DoS surface on malicious calldata."""
+
 [[audits.alloy-eip2930]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.2.1 -> 0.2.3"
 notes = "Diff adds an optional opt-in `borsh` feature (BorshSerialize/BorshDeserialize derive macros on four existing plain-data structs: AccessListItem, AccessList, AccessListWithGasUsed, AccessListResult) and promotes AccessListItem::size to `const fn`; plus Cargo.toml churn (edition 2024, rust-version 1.88, resolver=2, alloy-primitives 1.0->1.4). No unsafe, no FFI, no build.rs, no network/fs/env/process"
+
+[[audits.alloy-eip2930]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.3 -> 0.2.4"
+notes = "Adds pure data-structure helpers to AccessList (dedup, sort, normalize merging duplicate addresses/storage keys via BTreeMap/BTreeSet) plus RLP roundtrip tests; only new dep is an alloy-primitives version bump. Deserialization paths are unchanged, so untrusted-input behavior is identical to the previously audited version."
 
 [[audits.alloy-eip7702]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -78,6 +102,18 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "0.4.1"
 notes = "Pure EIP-7928 block-access-list data types. No unsafe, FFI, build.rs, env, fs, net, or process IO. Only Display/Debug write! formatting. Reputable deps only (alloy-primitives/rlp, once_cell, thiserror, optional serde/borsh/arbitrary/rand). No capability surface."
+
+[[audits.alloy-eip7928]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.4.1 -> 0.4.13"
+notes = "Adds merge/normalize/collapse/insert_changes_at operations on AccountChanges/Bal (pure Vec/HashMap manipulation, saturating index arithmetic), a RawBal/RawOrDecodedBal raw-bytes wrapper (its RLP decode slices only after Header::decode validates payload length), a new validation module enforcing canonical ordering/uniqueness/uint32 index bounds, and serde field renames to EIP-7928 wire names. BlockAccessIndex RLP decoding now enforces the uint32 wire limit (stricter than before). Only new dep is once_cell for a lazy code-hash cache, excluded from RLP/serde/borsh wire formats. Note: total_bal_items now counts raw storage entries instead of deduplicated unique slots, which changes gas-limit validation counts to match the updated spec — consensus-relevant but a conformance fix, not a vulnerability."
+
+[[audits.alloy-eip8141]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = "New pure-type crate for EIP-8141 frame transactions: enums with try_from_u8 discriminant checks, fixed-length signature/address parsing that rejects wrong lengths and the reserved zero digest, structure validation (parity, canonical/low-s scalar bounds), and a signing-preimage RLP view that elides transaction-hash signatures to their encoded length. Every slice access (signature[0], [1..33], [64..]) is guarded by an exact prior length check; serde visitors reject wrong-length byte strings. No build script or fs/network/env access; deps are only alloy-primitives/rlp/serde/thiserror/arbitrary/borsh. Cryptographic verification is deliberately delegated to callers, with validate_structure provided as the pre-crypto check."
 
 [[audits.alloy-eips]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -124,6 +160,12 @@ criteria = "safe-to-deploy"
 delta = "1.1.0 -> 2.3.0"
 notes = "Refactor of pre-existing c-kzg layout transmutes into a documented AsCkzg/AsAlloy trait; removed raw from_raw_parts/as*mut pointer code (net safer). No build.rs, no FFI, no env/fs/net/process access. New eip7928.rs is an 8-line re-export. No new unsafe category."
 
+[[audits.alloy-eips]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Changes are mostly hardening: BlockNumberOrTag rejects '+'-prefixed quantities, 2718 network_decode fixes the wrapper-length check, BlobParams serde now rejects zero update_fraction, next_block_excess_blob_gas_osaka guards max_blob_count==0 division, fake_exponential gains a checked u128 fast path falling back to U512, sidecar RLP framing is centralized with strict header checks, and decode_fixed_list preallocates from the declared payload length (bounded by input, error-matrix-tested against Vec decode). New code: EIP-7594 cell recovery (checked_mul on counts, re-verifies recovered commitments), EIP-8070 blobless encoding, 6110 sol! deposit-log decoding, and constant/hash modules for EIP-8250/8272/8282/7910 — all pure arithmetic, keccak, and encoding. The only unsafe blocks are the pre-existing c-kzg transparent-wrapper transmutes (same count in 2.3.0, untouched). New deps: alloy-eip8141 (audited separately) and optional alloy-sol-types."
+
 [[audits.alloy-json-abi]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -135,6 +177,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff is a small, benign refactor. Source changes limited to abi.rs (dedup now compares signature() instead of inputs), item.rs/utils.rs (event_full_signature threads an anonymous bool to append a literal ' anonymous' string suffix, plus a roundtrip test and a miri-ignore attr). Cargo.toml only bumps the version and sibling alloy-primitives/alloy-sol-type-parser versions; build=false. No unsafe, FF"
+
+[[audits.alloy-json-abi]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "src/to_sol.rs (the ABI-to-Solidity pretty-printer) gains enum-definition support: a BTreeMap of enum variant names plumbed into the InternalTypes collector so enums with supplied definitions print as enum declarations with a 1..=256 variant-count filter. Pure formatting logic over trusted compile-time ABI data; no unsafe, FFI, or decoding of untrusted input here (changelog notes an unsafe was removed elsewhere in json-abi)."
 
 [[audits.alloy-network-primitives]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -154,6 +202,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.41 -> 2.3.0"
 notes = "Diff is pure trait/struct additions: TransactionFailedError, default methods (block_hash_num, ensure_success, inclusion_info, num_hash), EIP-4844/EIP-7594 sidecar variant refactor in TransactionBuilder4844, new InclusionInfo data struct, and into_hashes_vec. No unsafe, FFI, transmute, build.rs, env::var, fs, net, or I/O in the source changes. Cargo.toml only bumps MSRV to 1.94.1 and sibling alloy-"
 
+[[audits.alloy-network-primitives]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Main change replaces the derived untagged BlockTransactions deserializer with a custom streaming visitor: the first array element decides full-tx vs hash form, and the rest must match (mixed forms are rejected, null maps to Uncle). Allocation is proportional to input length, and this is strictly more validating than the old untagged derive (which silently accepted mixed arrays). Remainder is doc rewrites."
+
 [[audits.alloy-primitives]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -172,17 +226,35 @@ criteria = "safe-to-deploy"
 delta = "1.5.2 -> 1.6.1"
 notes = "Only new unsafe lives in flatten.rs: as_flattened/as_flattened_mut/into_flattened and the impl_flatten! transmutes (Address/Bloom). All mirror std's slice::as_flattened/Vec::into_flattened with correct SAFETY comments (unchecked_mul overflow = 'already in address space'); FixedBytes is repr(transparent) over [u8;N], so casts/transmutes are layout-sound. No FFI, build.rs, network, fs, env, telemetr"
 
+[[audits.alloy-primitives]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "No new unsafe in src. The FixedBytes Ord/PartialOrd rewrite compares big-endian u64/u32/u16/u8 chunks instead of a memcmp call; the chunk order provably preserves byte-lexicographic order and there's an exhaustive test asserting equality with slice ordering (BTreeMap key ordering is unaffected). parse_units now returns Err on mantissa*10^exponent overflow where it previously wrapped (U256) or hit a debug panic (I256) — a bug fix with regression tests. Remaining src changes are const-ification, optional postgres/sqlx trait impls (features Stratus does not enable), and keccak-asm as an off-by-default optional feature."
+
 [[audits.alloy-rlp]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.3.12 -> 0.3.16"
 notes = "Diff only adds safe NonZeroU* Encodable/Decodable impls delegating to existing integer impls via .new()/.get(), a pure in-memory decode_append Vec helper, tests, and a core-net→core-error feature-gate typo fix. No unsafe/FFI/transmute/build.rs/network/fs/env access; MSRV bump 1.64→1.71, no new deps."
 
+[[audits.alloy-rlp]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.3.16 -> 0.3.17"
+notes = "Adds decode fast paths for [u8; N] and integers (exact canonical-header match, bounds-checked via split_first/get/strip_prefix before any slicing; non-canonical or mismatched inputs fall through to the unchanged slow path, so error behavior is preserved and is covered by the new trailing-bytes/long-string tests) and an encode_with_length trait method. The unsafe uses are the pre-existing get_unchecked/advance_unchecked in Header::decode_raw plus a new first pass that counts items before allocating; each advance_unchecked there follows a Header::decode call that enforces buf.remaining() >= payload_length, so slices stay in bounds. The new u128-fold in the integer path can't truncate because len <= N <= 16."
+
 [[audits.alloy-rlp-derive]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.3.12 -> 0.3.16"
 notes = "Proc-macro RLP derive. Adds trailing(no_gaps)/trailing(canonical) modes, TrailingOpts parser, option_inner_type helper, debug_assert invariants, and an attributes_include bugfix. MSRV 1.64->1.71. No unsafe/FFI/build.rs/env/fs/network. Generated code uses safe alloy_rlp APIs only. Feature/refactor/MSRV changes."
+
+[[audits.alloy-rlp-derive]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.3.16 -> 0.3.17"
+notes = "Encode-side only change: the derive now emits let __lenN = <field length> bindings and calls the new Encodable::encode_with_length so each field is encoded once with its precomputed length instead of re-walking _alloy_rlp_payload_length before writing. The generated decode path is untouched, and the only other changes are lint-name fixes in Cargo.toml. Output bytes are unchanged (header payload_length is the sum of the same length expressions)."
 
 [[audits.alloy-rpc-types-eth]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -202,6 +274,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.41 -> 2.3.0"
 notes = "Pure RPC data-types crate; diff adds optional serde fields, aliases, builder helpers, and minor perf tweaks. Grep across full diff found no unsafe/FFI/transmute, no build.rs (build=false), no network/fs/env access, no pointers. No attack-surface expansion; only ambient capability is serde deserialization of trusted-shaped JSON. Dependency/feature churn in Cargo.toml is non-blocking. Safe to deploy"
 
+[[audits.alloy-rpc-types-eth]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Mostly serde hardening: Log optional quantity fields get default (omitted fields now deserialize to None, matching nodes that omit blockNumber/logIndex) plus a single-buffer custom deserializer that avoids double buffering; Work accepts the block number as JSON number or hex string. New simulate::limited adds a caller-bounded SimulatePayloadSeed that caps block/call counts during deserialization — a DoS mitigation. The effective_gas_price/tip computation in Transaction::from_transaction uses saturating_add and an unwrap_or_default only for the display field. Additive optional AccountInfo::extension behind the account-ext feature (off by default)."
+
 [[audits.alloy-rpc-types-trace]]
 who = "Rodrigo Bronzelle <rodrigo.bronzelle@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -219,6 +297,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.0.41 -> 2.3.0"
 notes = "Version bump 1.0.41 -> 2.3.0 adds a safe CallFrameIter, Erc7562Tracer variant, MuxConfig keyed on GethDebugTracerType, a manual safe Deserialize for TraceOutput, null-default CallOutput.output, 0x-prefix storage serialization fix, and PreStateFrame accessors. No unsafe, FFI, transmute, build.rs, network, fs, env, or telemetry introduced. Only dependency churn, serde tweaks, safe iterators, and MSR"
+
+[[audits.alloy-rpc-types-trace]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "TraceResult gains a strict map deserializer (rejects duplicate result/error keys, requires one of them); TraceFilter gains blockHash (EIP-234-style) with an explicit conflict check against fromBlock/toBlock, and null-valued members now default. New EIP-8037 gas-accounting fields (stateGasUsed, executionGasUsed, reservoir/refund fields) are additive Options, and the GethTrace accessors were macro-generated (same behavior, plus a StateGasTracer variant). One behavior change: the default address-filter mode changed from Union to Intersection, which alters trace_filter results when mode is omitted — a query-semantics change, not a safety issue."
 
 [[audits.alloy-serde]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -247,6 +331,12 @@ criteria = "safe-to-deploy"
 delta = "1.1.0 -> 2.3.0"
 notes = "Diff is pure serde logic: Cargo.toml MSRV/dep bumps; src/other/mod.rs deserialize_as refactor via serde_json::to_value; src/quantity.rs replaces infallible from_ruint with try_from_ruint returning Result and adds NonZeroU8..U128 support; src/storage.rs fixes an off-by-one length check and avoids a heap alloc in Display. No unsafe, FFI, transmute, pointers, build.rs, network, fs, or env access intr"
 
+[[audits.alloy-serde]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Three additions: a new json_rpc module of lenient number deserializers (JSON number / hex string / decimal string, optional one-element-seq wrapping) that explicitly reject overflow rather than truncating; a KeyRemover serializer used by WithOtherFields to strip known keys without materializing values; and a hand-written JsonStorageKey visitor with a fixed 64-byte buffer that rejects >64 hex digits before copy_from_slice, so no unbounded copy."
+
 [[audits.alloy-sol-macro]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -258,6 +348,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Minimal diff: version bump and dependency swap proc-macro-error2 -> proc-macro-error3 (same upstream, re-versioned). Only source change is one line in src/lib.rs renaming the extern crate. Grep for unsafe, extern C, libc, transmute, std::process/net/fs, Command, reqwest/ureq/http, build.rs, env::var, dlopen, as_ptr, from_raw returned zero matches in actual code (only in preamble text and deleted C"
+
+[[audits.alloy-sol-macro]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "No src changes; only version bump and lint-key renames. This entry-point proc-macro crate forwards to sol-macro-input/expander, which are audited separately."
 
 [[audits.alloy-sol-macro-expander]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -271,6 +367,12 @@ criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff 1.4.1→1.6.1 is pure proc-macro expansion churn: new enum constructor builders, derive-trait computation helpers, namespace resolution refactor, and a tiny-keccak→sha3 hashing swap plus proc_macro_error2→3. No unsafe, FFI, transmute, build.rs, network/IPC/fs/env access, or pointer ops introduced. Grep hits for unsafe/http are all CHANGELOG text/URLs. sha3 and proc-macro-error3 are established "
 
+[[audits.alloy-sol-macro-expander]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "Generated decode code now threads AbiDecoderConfig through all decode paths (abi_decode_raw_with_config, abi_decode_returns_with_config) replacing the separate _validate/DECODE_VALIDATE_SHIMS variants; validation is now expressed as AbiDecoderConfig::new().validate(true). ty_to_param recursion for struct components is simplified. The generated code calls into the bounds-checked alloy-sol-types decoder, and the changelog notes unsafe code was removed from macro expansions."
+
 [[audits.alloy-sol-macro-input]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -282,6 +384,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff is a minimal API adaptation: attr.rs and input.rs replace macro-string 0.1's eager pattern-destructuring with an explicit .eval()? call following the 0.2 bump that splits parse/eval. No unsafe, FFI, transmute, network, process spawn, or build.rs in the diff. The compile-time env!/include!/include_str! evaluation (env::var, fs::read_to_string) is pre-existing — macro-string 0.1.4 already calle"
+
+[[audits.alloy-sol-macro-input]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "src/json.rs adds normalize_json_with_config, threading a ToSolConfig (supplemental enum definitions) through JSON-ABI-to-Solidity normalization so enum internalTypes can be emitted as real enum declarations. Pure AST/string manipulation used at macro-input parse time; no unsafe, no new deps, no ambient capabilities touched."
 
 [[audits.alloy-sol-type-parser]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -295,6 +403,12 @@ criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff is changelog-only plus a Cargo.toml version/winnow dep bump and a miri-ignore test attribute in src/tuple.rs. No unsafe, FFI, transmute, pointers, build.rs, env, fs, net, or network access introduced. Pure parser crate with build=false. Safe to deploy."
 
+[[audits.alloy-sol-type-parser]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "No src changes; the diff is the version bump and renaming of hyphenated clippy lint keys (dbg-macro -> dbg_macro etc.) in Cargo.toml. The winnow-based Solidity type-string parser is byte-identical between versions."
+
 [[audits.alloy-sol-types]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -306,6 +420,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff is a refactor of the ABI coder's token/encoder path plus a deprecated-API removal. No new FFI, network, fs, env, build.rs, or telemetry. New unsafe is confined to MaybeUninit batch-init (with correct drop guards) and #[repr(transparent)] WordToken casts, all with sound safety justifications; the old mem::zeroed()/get_unchecked_mut unsafe in impl_core.rs was removed (net reduction). Cargo.toml"
+
+[[audits.alloy-sol-types]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "The decoder gains AbiDecoderConfig (recursion limit 16, 1GiB memory limit, validate/strict modes) with all accounting done via checked_add/checked_mul returning Overrun/MemoryLimitExceeded, and ZST-token arrays now set a strict-mode zero-length check plus reserve(len) charging a byte per element before any allocation. The one new unsafe is Vec::set_len(len) on a Vec of zero-sized tokens behind MINIMUM_WORDS == 0 with a debug_assert_eq!(size_of::<T>(), 0) guard — a ZST Vec never allocates and its elements require no initialization, so this is sound and merely avoids a len-length loop. Net security improvement for decoding untrusted ABI input (allocation is now bounded by the memory limit instead of attacker-chosen lengths)."
 
 [[audits.alloy-trie]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -341,6 +461,12 @@ Behavioral changes:
 - sort_unstable_by changed to sort_unstable_by_key in a few places (clippy fix, no behavior change).
 """
 
+[[audits.alloy-trie]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.9.5 -> 0.9.9"
+notes = "Mostly proof hardening: rejects truncated exclusion proofs, in-place extension nodes with non-branch children (replacing an unreachable! reachable from untrusted proofs), leaf/extension keys longer than 64 nibbles, and deserialized HashBuilderValue::Hash with non-32-byte buffers (protecting an as_slice/hash invariant); the account.rs split_at(header.payload_length) is safe because Header::decode validates the remaining length. TrieAccount gains an optional fifth RLP field gated behind the non-default account-ext feature — with it off, tests assert byte-identical encoding to the old derived 4-field account, so state-root computation is unchanged. The one unsafe rewrite (packed nibble path via as_mut_uint_unchecked into a fixed 36-byte stack buffer) is bounds-derived and unit-tested."
+
 [[audits.alloy-tx-macros]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -358,6 +484,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.2.1 -> 2.3.0"
 notes = "Diff is confined to src/expand.rs and Cargo.toml/CHANGELOG. Source changes are: a fallback-decode cursor-preservation bugfix (clones the &[u8] cursor, decodes into a candidate, restores buf only on Ok), a path-hygiene fix (alloy_rlp::Result -> #alloy_rlp::Result macro), and a new generated tx_type() match impl. No unsafe/FFI/pointers/transmute, no build.rs, no network/fs/env access. Cargo.toml onl"
+
+[[audits.alloy-tx-macros]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.6.1"
+notes = "Proc-macro change is a performance refactor: generated Serialize impls now use borrowed enums (TaggedTxTypesRef/UntaggedTxTypesRef with a '__alloy_ref lifetime) instead of cloning the envelope; deserialize bounds were split into Serialize-only and DeserializeOwned-only so serialization no longer requires Clone. The generated code is plain serde calls; the only new generated pattern is an Infallible marker variant for the no-typed-variants case."
 
 [[audits.ark-bls12-381]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -431,6 +563,18 @@ criteria = "safe-to-deploy"
 delta = "0.5.0 -> 0.6.0"
 notes = "Diff is a version bump plus: Cargo.toml section reordering (no new deps, build=false); lib.rs adds cfg_join! macro wrapping rayon::join or sequential closure execution (pure compute, no I/O) and drops the no_std error module; perf_trace.rs reorders AtomicUsize fetch_add calls (indent bug fix) and adds add_single_trace! macro that only prints via existing perf_trace::println! shim. No unsafe, FFI, "
 
+[[audits.arrayvec]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.7.6 -> 0.7.9"
+notes = "The unsafe changes are soundness fixes, not new exposure: IntoIter::as_slice/as_mut_slice/Clone/Debug previously indexed &self.v[self.index..], forming references over moved-out (uninitialized) slots — UB that 0.7.9 fixes by constructing slices only over the initialized range via from_raw_parts with a documented index invariant. Clone copies uninitialized MaybeUninit bytes only for T: !needs_drop (so no drop of garbage), Drop skips clear() only when T needs no drop, extend_from_iter writes through a WritebackGuard that restores len on panic, and the retain panic path was restructured to fix a stacked-borrows violation. 16-bit targets now use u16 lengths."
+
+[[audits.async-channel]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.8.0 -> 2.5.0"
+notes = "The 2.x rewrite keeps #![forbid(unsafe_code)] in the crate itself; unsafe lives in the deps (concurrent-queue, event-listener). MPMC semantics are preserved; new surface is force_send (documented oldest-message displacement), Sender::closed(), and same_channel(). The WeakSender/WeakReceiver upgrade race from 1.x is fixed by replacing fetch_add+store with a fetch_update CAS."
+
 [[audits.bitflags]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
@@ -455,11 +599,23 @@ criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "boa_ast 0.20.0 -> 0.21.1 is a pure AST data-structure crate. No unsafe, FFI, build.rs, network, fs, env, or data-exposure in the diff. Changes are new AST node files, module reorganization, dep version bumps, and MSRV/edition bumps — all non-flaggable."
 
+[[audits.boa_ast]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "Adds AST nodes for import attributes, using/await using lexical declarations, and import.defer/import.source phases; removes the hidden Expression::FormalParameterList/Debugger variants (deleting their unreachable!() arms); scope-analyzer gains a optimize_scope_indices_function_constructor pass and eval-binding bookkeeping rework. All safe Rust with no unsafe blocks — scope index bugs would panic or miscompile lookups, not corrupt memory."
+
 [[audits.boa_engine]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "Diff introduces no FFI (extern C/libc/CString), transmute, build.rs, or ambient capabilities (fs/env/net/process/Command all 0 hits). New unsafe is internal to the VM/GC: NaN-boxed JsValue (nan_boxed.rs) preserves provenance via ptr.with_addr, has const pointer-width/alignment checks, runtime null+48-bit assertions in tag_pointer, and gates all *_unchecked derefs behind tag checks; vm/opcode/args."
+
+[[audits.boa_engine]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "Bulk of the delta is spec-conformance work in builtins (Iterator helpers, FinalizationRegistry, Temporal promoted from the experimental feature to a default feature, RegExp/String/proxy fixes), a VM register-stack/frame rework, and TypedArray/Atomics performance work. Zero additions of process/net/FFI/env/transmute code in src (the only new std::fs read is JSON import-attribute support inside the host-opt-in SimpleModuleLoader, which already did Source::from_filepath in 0.21.1, and the default Context still wires an IdleModuleLoader); the new unsafe blocks are batched aligned-atomic memcpy helpers in array_buffer/utils.rs (callers pass slice-derived counts, misaligned cases fall back to byte copies), VM register get_unchecked reads (indices come from Boa's own bytecode compiler, not JS values, guarded by debug_asserts), a bounds-clamped JsString::slice_unchecked, and a set_len after full initialization. Cargo.toml gains no build script and the new default deps (temporal_rs, icu_calendar, timezone_provider, oneshot/async-channel) are pure time/async libraries; iana-time-zone sits behind the non-default system-time-zone feature and is absent from the Cargo.lock resolution, so the JS sandbox gains no reach beyond the clock access Date already had. For Stratus, where boa_engine executes RPC-supplied JS tracers, everything added stays within the JS engine sandbox; worst-case exposure is engine-internal compiler/soundness bugs in the new VM unsafe fast paths, which is the standard risk class for a JS engine and not new attack surface here."
 
 [[audits.boa_gc]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -467,11 +623,23 @@ criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "New unsafe (GcRef/GcRefMut/Gc cast & downcast APIs, NonNull-based borrow guards, vtable type_id_fn) is clearly constrained with safety docs, gated by TypeId checks, and improves soundness (noalias fix, RAII borrow guards). No FFI, network, fs/env, build.rs, or transmute. Dep/edition/MSRV churn only."
 
+[[audits.boa_gc]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "The tracing GC's changes are hardening fixes: inc_non_root_count now saturates at ref_count instead of panicking on counter overflow, and inc_ref_count aborts on u32 wrap or exceeding NON_ROOTS_MAX (previously it wrapped silently, which could make is_rooted() permanently true). Since is_rooted() = non_root < ref_count, saturation only occurs when every reference is in-heap, so a live object can never be collected. Ephemeron::value() now returns an EphemeronValueRef holding a rooted Gc<K> key plus &V borrowed for the ephemeron handle's lifetime — the handle roots the EphemeronBox via refcount (verified in Clone/Drop and alloc_ephemeron), so the reference can't dangle; WeakMap drops the V: Clone bound and returns a GcRef-guarded ephemeron. No trace/root reachability was removed; vtable change is TypeId becoming a const field. Cell<T> trace's take/mark/restore is unchanged in re-entrancy profile."
+
 [[audits.boa_interner]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "Diff is metadata + refactors only: Cargo.toml edition/MSRV bumps (2021->2024, 1.82->1.88) and dependency version churn, ABOUT.md doc-link updates, and src/lib.rs `if let`->let-chains refactor; src/sym.rs and src/tests.rs are import-order-only. Grep for unsafe/extern C/libc/transmute/process/Command/net/fs/env::var/dlopen/as_ptr/from_raw/build.rs/http returned only boilerplate-header and ABOUT.md U"
+
+[[audits.boa_interner]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "Adds a latin1_flags: Vec<bool> cache computed once at intern time and a safe is_latin1() accessor, plus new static symbols (defer, source, using, dispose, asyncDispose) for the resource-management/import-phase proposals. Everything is safe Rust; the flag vec is indexed via .get() with a false fallback. Rest is doc examples and dependency bumps."
 
 [[audits.boa_macros]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -479,17 +647,35 @@ criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "No new/expanded unsafe, FFI, build.rs, network, fs, env, or data-exposure. fs::read_to_string and embedded_lz4 compress the same CARGO_MANIFEST_DIR-relative files already embedded via include_bytes!; env::var limited to standard CARGO_MANIFEST_DIR. New class.rs is pure syn/quote proc-macro logic. Changes are refactors, dep churn, MSRV bump."
 
+[[audits.boa_macros]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "Proc-macro changes for well-known-symbol method names (new #[boa(symbol)] attribute emitting JsSymbol::<snake>() keys), syn 3 / synstructure 0.14 migration, and per-attribute parsing fixes (multiple #[boa(...)] attrs now all processed). Generated code is ordinary builder/method registration; one codegen change makes non-mut receivers use downcast_mut, which only affects borrow shape inside the generated call, not safety."
+
 [[audits.boa_parser]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "0.20.0→0.21.1: only unsafe block (from_utf8_unchecked in regex lexer) is REMOVED, replaced with safe try_from path. No new extern C/transmute/ptr/raw/build.rs/env/network/fs. Changes are dep churn, MSRV bump (1.88/edition 2024), and parser refactors. Clean."
 
+[[audits.boa_parser]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = 'Adds using/await using declarations, import attributes (with { type: "json" }, loop-based duplicate-key-checked parsing), import.defer/import.source phase calls with an options argument, and a FormalParameterListOrExpression refactor of the arrow-function cover grammar. Attacker-reachable panics were converted to syntax errors (unimplemented! in the operator lexer, unreachable! in hoistable declarations); recursion depth is unchanged (new paths are iterative loops bounded by input). The one new unsafe, RegExpFlags::write_to_buf using str::from_utf8_unchecked, writes at most 8 known ASCII flag bytes into a fixed [u8; 8] buffer — sound.'
+
 [[audits.boa_string]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.20.0 -> 0.21.1"
 notes = "Refactor of inherent tagged-pointer/manual-alloc string code: drops the sptr polyfill dep (surface reduction), inlines low-bit tagging via stabilized byte_add/byte_sub with alignment const_assert and preserved provenance, simplifies refcount union to Cell<usize>, and reworks JsStr to a raw-pointer+tagged-len repr with sound manual Send/Sync (immutable u8/u16 refs only). One transmute extends &JsSt"
+
+[[audits.boa_string]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.21.1 -> 0.22.0"
+notes = "Major internal rework of JsString storage: the tagged-pointer/static-VTABLES-array scheme becomes per-allocation embedded vtables (#[repr(C)], vtable as first field, uniform NonNull<JsStringVTable> dispatch), a boxed SliceString that owns the source JsString so its borrowed data cannot outlive it, and statics served from a genuinely const/'static array. Refcount clone/drop now use checked_add/checked_sub with abort() instead of wrapping arithmetic; dealloc layout math exactly mirrors allocation (Layout::array extended over the same base layout). slice_unchecked/SliceString::new are only reached through bounds-checked slice()/get()/trim paths. The unsafe lifetime-erasure points (as_static, vtable casts) carry the same invariants as 0.21 with the same or better enforcement."
 
 [[audits.borsh]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -532,6 +718,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "2.1.5 -> 2.1.8"
 notes = "Only Rust change is ethereum_kzg_settings/mod.rs: 16 OnceBox statics -> one [OnceLock;16] array (std::sync::OnceLock or once_cell OnceBox), panic!->assert!. No new unsafe/extern C/transmute/pointers; build.rs unchanged; no network/fs/env access. C/blst diff is internal crypto refinement (g1_add/fr_* wrappers, 383->384 inverse-mod asm, batch affine, g1_ifft->g1_ifft_unscaled) with no new Rust FFI s"
+
+[[audits.calendrical_calculations]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.3 -> 0.2.4"
+notes = "Arithmetic-only refactor of the no_std calendar math: Julian/Gregorian conversions rewritten around days_before_month/year_from_fixed with integer math (replacing f64 intermediates and lookup tables), the Hebrew keviyah month-length tables replaced with branch-free formulas, and a fixed Coptic leap-year rule for negative years. Conversions keep i32-cast errors and saturation guards. No new dependencies — Cargo.toml changes are keywords, doc links, and lint config only."
 
 [[audits.cargo-platform]]
 who = "Droid (cargo-vet automation)"
@@ -697,6 +889,12 @@ criteria = "safe-to-deploy"
 delta = "0.21.3 -> 0.23.0"
 notes = "Diff is metadata-only: version bump 0.21.3->0.23.0, MSRV 1.56->1.88.0, and the =-pinned darling_core sibling dep version. No .rs source files changed; no unsafe/FFI/build.rs/network/fs/env introduced. darling_macro is a thin proc-macro wrapper with build=false; real logic lives in darling_core, out of scope of this diff."
 
+[[audits.dashmap]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "6.1.0 -> 6.2.1"
+notes = "Lifetime-elision rewrites of the existing unsafe Send/Sync impls (identical semantics: same K/V: Sync bounds), one match to ? refactor around the existing unsafe shard yield in _try_yield_write_shard, MSRV bump to 1.85, and dependency version raises (hashbrown 0.14.5, lock_api 0.4.13, once_cell 1.21.4). No new unsafe or capability surface."
+
 [[audits.digest]]
 who = "Rodrigo Bronzelle"
 criteria = "safe-to-deploy"
@@ -726,6 +924,24 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "0.4.2"
 notes = "Pure proc-macro assertion generator. No build.rs, no fs/net/env/process/FFI. Only unsafe is three transmute calls in quote!-generated code doing compile-time type-erasure of macro-built unit/pointer values for a uniform panic signature; no runtime/attacker-controlled input reaches them. Deps are standard proc-macro2/quote/syn."
+
+[[audits.event-listener]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "5.4.1 -> 5.4.2"
+notes = "Deletes the old slab implementation, leaving the intrusive linked-list one; a new spinlock (CAS acquire/release with a drop guard) covers pure no_std builds only — under std (this node's config) the Mutex path is unchanged. Also fixes a real soundness bug: StackSlot was unsafe impl<T> Send/Sync unconditionally and now requires T: Send. Drops the concurrent-queue dependency."
+
+[[audits.event-listener-strategy]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "0.5.4"
+notes = "549 lines: the easy_wrapper declarative macro (generates pin-projected wrapper types), Blocking/NonBlocking strategies, and FutureWrapper. Its single unsafe block is Pin::new_unchecked(&mut self) on a stack local that is never moved afterwards; blocking waits go through parking."
+
+[[audits.fast-float2]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.3 -> 0.2.4"
+notes = "Adds an index.rs GetAt/GetAtMut abstraction replacing direct [] indexing throughout. Its unchecked get_unchecked paths are gated behind the opt-in no-panic feature; cargo tree confirms boa pulls fast-float2 with default features only, so all indexing stays bounds-checked. parse_decimal was made pub(crate) with the emptiness assert demoted to debug_assert only under no-panic; remaining changes are CI workflow files."
 
 [[audits.fixed-cache]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -769,6 +985,12 @@ criteria = "safe-to-deploy"
 delta = "0.3.3 -> 0.3.4"
 notes = "Caches each directory entry's file name as an OsString alongside the PathWrapper during traversal, avoiding re-extraction in the sort/retain hot path (PR #181). GlobError::into_error is deprecated in favor of a From<GlobError> for io::Error impl (PR #179). Crate moves to edition 2021; matching semantics and MSRV 1.63 are unchanged."
 
+[[audits.hashbrown]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
+notes = "The one new unsafe block rewrites RawTable::into_allocation with ManuallyDrop plus a single ptr::read of the allocator, fixing a leak of the allocator when dropping a never-allocated table (#751); ownership is moved out exactly once in both branches. Also ProbeSeq::move_next wrapping arithmetic and clippy/import cleanups."
+
 [[audits.hex-literal]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -802,6 +1024,72 @@ criteria = "safe-to-deploy"
 version = "0.4.10"
 notes = "Reviewed source for security-sensitive behavior; no backdoors, suspicious code execution, network/process/filesystem exfiltration, or private data leakage found."
 
+[[audits.icu_calendar]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = """~94% of the 170k added lines are new insta snapshot test files under src/tests/snapshots/ (regenerated date-arithmetic tables); real logic changes are ~8.7k lines: internal date representation reworked to bit-packed year/month/day with explicit range invariants (CONSTRUCTOR_YEAR_RANGE ±9999, GENEROUS_YEAR_RANGE ±1.04M checked before every *_unchecked era conversion traced, VALID_RD_RANGE enforced by UncheckedArithmeticDate::into_checked), Chinese/Dangi renamed to EastAsianTraditional with a hardcoded TC39 ECMA reference-year table whose match is exhaustive incl. (0 | 13..) catch-all, and Hijri rules trait redesign (simulated-Mecca table moved to calendrical_calculations, AstronomicalSimulation deprecated in favor of UmmAlQura). IXDTF parsing got stricter (unknown calendar annotation now errors; ArithmeticDate::new_unchecked on parser output is backed by a const assertion tying VALID_RD_RANGE to ixdtf's year bounds). The only unsafe in src is TinyAsciiStr::from_utf8_unchecked on bytes unpacked from the internal 7-byte Japanese-era packing — each byte is provably 0 or 'a'..='z' by construction, roundtrip-tested; the panic!("mismatched date type") arms in any_calendar.rs macros are only reachable by misusing the semi-internal from_raw. No build.rs, no I/O, no new non-optional runtime deps beyond icu_locale_core (icu_locale replaced by optional icu_locale_fallback; chrono/jiff/time interop optional behind unstable features; ixdtf now optional)."""
+
+[[audits.icu_calendar_data]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = "Pure data crate: the entire delta is regenerated CLDR 48.0.0 -> 48.2.1 baked-data macro blobs (.rs.data files) — calendar_japanese_extended_v1 marker dropped, calendar_preferred_v1 (zerotrie-based preferred-calendar-per-locale data) added, japanese_modern/week blobs updated with msrv attributes and paths moved from icu::locale to the icu_locale_fallback crate; lib.rs is an include! of the data directory and the 11-line build.rs only emits a cfg when ICU4X_DATA_DIR is set. The unsafe { zerovec::ZeroVec::from_bytes_unchecked } / from_trie_and_values_unchecked calls operate on compile-time byte literals produced by the ICU4X datagen pipeline, the same trusted pattern already present in 2.1.1."
+
+[[audits.icu_collections]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = "Diff is refactoring: transmute of &CodePointTrie to &FastCodePointTrie becomes an equivalent raw-pointer cast still gated on the serialized trie_type field, nested if let Some(index.get(..)) lookups collapse to ? on the same checked Option::get with unchanged GIGO fallbacks, contains_set loops restructure identically, all() becomes const, Hash derived. The only unsafe in the diff is inside unchanged databake::quote! codegen blocks; the trie accessor get32_assuming_fast_index keeps its bounds-checked fast-index precondition. Cargo.toml adds an optional utf8_iter dep and lint tables."
+
+[[audits.icu_locale_core]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.4.0"
+notes = "Adds locale-parsing surface (CurrencyType, region/language-priority DataLocale conversions, DataLocale Eq/Hash) and switches transmutes to provenance-preserving pointer casts. The two unsafe additions are from_utf8_unchecked on a single-byte extension char whose ASCII-alphanumeric invariant is asserted, and a reformatted from_raw_unchecked that still delegates to tinystr's validated constructor."
+
+[[audits.icu_locale_fallback]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "2.3.0"
+notes = "Pure UTS #35 fallback-algorithm crate over ZeroMaps. Its single unsafe block is a const transmute of LocaleFallbackerBorrowed<'static> to <'a> — shrinking a 'static reference to a shorter lifetime (sound direction), done only because ZeroMap invariance blocks normal covariance. Algorithms (algorithms.rs, provider.rs) are entirely safe code with clippy::indexing_slicing denied crate-wide."
+
+[[audits.icu_locale_fallback_data]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "2.3.0"
+notes = "Pure generated CLDR data: two macro files embedding fixed byte-literal constants for likely-subtags and parent-locale tables; the unsafe calls are VarZeroVec16/ZeroVec::from_bytes_unchecked on compile-time literals (standard ICU4X baked-data pattern, bytes are correct by construction). build.rs only reads ICU4X_DATA_DIR to set a cfg flag."
+
+[[audits.icu_normalizer]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = "~20k of the 24k inserted lines are the regenerated tests/data/NormalizationTest.txt conformance vectors plus bench corpus text; src changes are refactors: the ccc! compile-time-assert macro is replaced by direct constants with the same values (0/230/8), pending.as_ref().unwrap() becomes pending.take() with the value handed back on early return, let-chains replace nested ifs, and a new is_virama() does a checked trie lookup. Added char::from_u32_unchecked sites are the pre-existing Hangul jamo arithmetic with in-block bounds; all decomposition-table reads go through checked .get() with replacement-character fallback. New harfbuzz.rs implements pure-Rust harfbuzz_traits (compose/decompose/ccc delegation) behind a feature gate."
+
+[[audits.icu_normalizer_data]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = "The data/*.rs.data files are // @generated zerovec-encoded normalizer tables regenerated for the new Unicode version (each hunk is a few changed table lines); src/lib.rs is a trivial marker module and build.rs is byte-identical to 2.1.1 (it only emits a cfg keyed on the ICU4X_DATA_DIR env var)."
+
+[[audits.icu_properties]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.2 -> 2.3.0"
+notes = "props.rs enum definitions moved into generated enum_values.rs (codegen header, same values plus new Joining_Group/Numeric_Type properties with generated provider impls), and a new unicodeset_parse module adds a UTS#35 UnicodeSet parser gated behind the unstable feature, which nothing in this dependency graph enables; within that parser, errors are Result-based, the #[expect(indexing_slicing)] sites are BTreeMap lookups guarded by an immediately preceding contains_key, and panics appear only in tests. The parser recurses per input bracket depth with no limit, a stack-exhaustion vector for adversarial input, but it is compiled out here. New harfbuzz.rs is pure trait impls; optional deps (displaydoc, log, harfbuzz-traits) are all feature-gated, with log calls confined to the unstable module."
+
+[[audits.icu_properties_data]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.2 -> 2.3.0"
+notes = "Regenerated // @generated zerovec data tables for the new Unicode version plus new tables for joining_group/numeric_type property enums and their name lists; data/mod.rs adds the corresponding include! entries and build.rs is byte-identical to 2.1.2."
+
+[[audits.icu_provider]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.4.0"
+notes = "Transmutes replaced with Box::into_raw/from_raw pointer casts on repr(transparent) types, and DataPayloadOr gains map_other/cast built on a documented same-type-marker pointer cast. Marker-attribute charset widened to include '/' with validation kept ahead of from_utf8_unchecked. No new unsafe reachable from attacker-controlled bytes."
+
 [[audits.id-arena]]
 who = "Rodrigo Bronzelle"
 criteria = "safe-to-deploy"
@@ -825,6 +1113,24 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
 criteria = "safe-to-deploy"
 delta = "0.18.3 -> 0.18.6"
 notes = "Reviewed 0.18.3 -> 0.18.6 via cargo vet diff --mode local. draw_target.rs: line wrapping now computes wrapped_metrics with a column walk honoring wide CJK chars (unicode-width now a first-class feature instead of forwarded through console), MultiProgress state delegates width/is_hidden/is_stderr to the child draw_target, and DrawTarget::term() hides itself when the terminal reports dumb or closed. is_none_or replaces a map_or(true, ..). Feature table reshuffles unicode-width/wasmbind wiring; MSRV 1.71 -> 1.85. Diff stays within terminal drawing and rate limiting."
+
+[[audits.intrusive-collections]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.9.7 -> 0.10.3"
+notes = """The AtomicLink machinery that existed in 0.9.7 is moved behind target_has_atomic = "ptr" cfg modules; memoffset is replaced by core::mem::offset_of. New code is small: cursor get_ptr() methods (NonNull derived from an already-validated link pointer via adapter.get_value), const fn new() promoted from the nightly feature, and a tightened Pointer: Sync bound on RBTree's Sync impl. No new unsafe category."""
+
+[[audits.itoa]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.0.15 -> 1.0.19"
+notes = "Internal rewrite: udiv128.rs replaced by u128_ext.rs, macro-generated Integer impls with compile-time const assertions, and MAX_STR_LEN derived via ilog10. The one unsafe remains casting the fixed 40-byte stack buffer to the per-type buffer; the new pointer-cast form is equivalent and bounded by the asserted lengths. Output formatting only."
+
+[[audits.ixdtf]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.6.4 -> 0.6.7"
+notes = "Refactor release: encoding types moved from core.rs to a new encoding.rs, cursor gains a next_if helper that collapses peek/advance pairs, and the annotation/timezone grammar got strictness fixes with a regression test (icu4x #8620: critical unknown annotations, IANA name trailing chars, plus cursor.close() rejecting trailing junk). No new dependencies; Cargo.toml changes add only lint config and metadata, and duration parsing keeps checked_mul/checked_add overflow guards."
 
 [[audits.jni]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -890,6 +1196,12 @@ criteria = "safe-to-deploy"
 delta = "0.1.4 -> 0.2.0"
 notes = "API refactor from eager to lazy evaluation: MacroString now wraps an Expr with deferred .eval()/.error() methods and added Clone derives; no new unsafe/FFI/network/build.rs/runtime fs-env access introduced. Only new import is std::fmt::Display. MSRV bump (1.61→1.71) and syn clone-impls feature are non-security churn; trybuild dev-dep bump is test-only. Existing include!/env! evaluation logic (fs_r"
 
+[[audits.memmap2]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "0.9.12"
+notes = "Full review of 0.9.12 (~3.5k LOC src: unix.rs/windows.rs/lib.rs/advice.rs/stub.rs). Direct dep only (stratus); single runtime dep libc (unix). build=false, no proc-macros, no network/fs/env/process access, no telemetry. All unsafe is mmap-family syscall wrapping under #![deny(unsafe_op_in_unsafe_fn)] with accurate SAFETY comments: slice length capped to isize::MAX (32-bit), mmap params page-aligned with zero-len workaround (1-byte mapping, documented), Drop munmaps via as_mmap_params round-trip, file_len wraps fd in ManuallyDrop File so the fd is never closed, mremap swaps ownership with mem::replace+forget, page_size cached in a Relaxed AtomicUsize (benign race). flush/flush_async bounds-check offset+len against self.len-offset — the RUSTSEC-2026-0186 unchecked-offset fix (fixed 0.9.11, present here); advise_range checks offset<=len so pointer math stays inside the mapping (residual len-vs-len-offset looseness can only yield a syscall error, not UB), and UB-capable madvise values are confined to UncheckedAdvice behind unsafe fns. map_if_safe (new in 0.9.x) uses read-only fcntl/ioctl (F_GET_SEALS, FS_IOC_MEASURE_VERITY with a 4-byte MaybeUninit struct). Send/Sync impls match std mmap semantics; file-backed map constructors are correctly marked unsafe with documented invariants. Windows path is the standard CreateFileMappingW/MapViewOfFile/VirtualProtect flow. Safe to deploy."
+
 [[audits.nanoid]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
 criteria = "safe-to-deploy"
@@ -901,6 +1213,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "0.5.5"
 notes = "Single-file crate wrapping std NonZero* via repr(transparent). All unsafe is new_unchecked with mathematically-sound invariants (XOR-with-MAX preserves NonZero; BitAnd only clears bits; widening From never yields larger MAX). No FFI/build.rs/env/transmute/ptr-cast/network/fs. Serde uses checked path. Clean and sound."
+
+[[audits.num-bigint]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.4.6 -> 0.5.1"
+notes = "Big module reorganization plus rand 0.9/0.10 support and Burnikel-Ziegler division (0.5.1 fixes a B-Z regression). The single new unsafe block is in random_biguint: a byte-slice view over the freshly allocated digits Vec for fill_bytes, whose length is derived from the same bit_size as the vec (bytes <= digits * size_of::<BigDigit>), with big-endian correction after the fill. The rest is arithmetic on safe Vecs."
 
 [[audits.num-bigint-dig]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -914,11 +1232,35 @@ criteria = "safe-to-deploy"
 delta = "0.2.0 -> 0.2.1"
 notes = "Reviewed local diff for security-sensitive behavior; no backdoors, suspicious code execution, network/process/filesystem exfiltration, or private data leakage found."
 
+[[audits.num-integer]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.1.46 -> 0.1.47"
+notes = "Adds a Karatsuba square-root algorithm for 128-bit Roots::sqrt (Zimmermann 1999, pure arithmetic on u128 halves with overflow-safe compare-and-adjust) plus Cargo metadata."
+
+[[audits.num_enum]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.7.4 -> 0.7.6"
+notes = "The runtime crate has no src changes at all — only the version-sync pin to num_enum_derive =0.7.6 and test stderr fixtures."
+
+[[audits.num_enum_derive]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.7.4 -> 0.7.6"
+notes = '''Generated code semantics are unchanged (match-based FromPrimitive/TryFromPrimitive impls). New: a crate = ... attribute letting users override the generated crate path, byte-literal (b'\x07') discriminant support, and compile-error message refactors. Nothing unsafe or capability-granting is emitted.'''
+
 [[audits.objc2-io-kit]]
 who = "Droid (cargo-vet automation)"
 criteria = "safe-to-deploy"
 version = "0.3.1"
 notes = "Auto-generated FFI binding crate to Apple's IOKit framework from the well-known objc2 ecosystem. No build scripts, no proc macros. All unsafe code is standard FFI declarations and objc2 trait implementations. No advisories."
+
+[[audits.oneshot]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.1.12 -> 0.2.1"
+notes = "0.2.0 moves the Future impl off Receiver onto a new AsyncReceiver (removes possible panics in recv* methods) and restructures Channel around UnsafeCell<MaybeUninit<T>> accessors with documented safety contracts. Every unsafe caller in sender.rs/receiver.rs is still gated on the atomic state CAS with acquire/release fences, and the loom and miri test suites are retained."
 
 [[audits.opentelemetry]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -932,6 +1274,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Added BoundCounter/BoundHistogram (experimental perf types behind flag), Injector::reserve default impl, #[must_use] on AsyncInstrumentBuilder, removed empty message field from internal tracing events. Bug fix: panic calling Context::current() from Drop via ContextGuard cleanup (#3262). No new unsafe, no network. Breaking: removed public SpanBuilder fields/setters; SamplingDecision/SamplingResult moved to opentelemetry_sdk::trace; logs now stable and enabled by default. Stratus uses KeyValue + TracerProvider only (unaffected)."
 
+[[audits.opentelemetry]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "No new unsafe/FFI/build-time execution, network, or fs/env access. Main additions: opt-in experimental_context_observer feature (OnceLock-registered callbacks on context transitions, host-registered code only, off by default) and default-off BoundGauge/BoundUpDownCounter. ContextStack pop deferred to after the thread-local RefCell borrow is released (panic fix). TraceState parsing tightened to the W3C 32-member cap with whitespace trimming."
+
 [[audits.opentelemetry-http]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -943,6 +1291,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Small diff: adds reserve to the Injector impl for HeaderInjector (+tests). The sole unsafe (http-body map_unchecked_mut) is byte-identical, just shifted line. reqwest 0.12->0.13.1; TLS feature flags renamed. No new unsafe/network."
+
+[[audits.opentelemetry-http]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Hardening release: responses from built-in clients capped at 4 MiB via a new ResponseBodyTooLarge error, hyper timeout now covers body reads, and the crate's sole unsafe block (hyper body wrapper) is removed. error_for_status() dropped so 4xx/5xx return Ok for caller-side retry classification. reqwest-rustls now enables reqwest/rustls. No new unsafe, build-time execution, env access, or endpoints."
 
 [[audits.opentelemetry-otlp]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -956,6 +1310,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "OTLP network exporter. Zero unsafe, no build.rs. New retry.rs/retry_classification.rs properly bounded: attempt capped at max_retries, exponential backoff capped at max_delay_ms, gRPC throttle capped at 600s, non-retryable errors return immediately; honors HTTP Retry-After and gRPC RetryInfo per OTLP spec. Retry gated behind off-by-default experimental-grpc-retry/experimental-http-retry. New tonic-types dep used for StatusExt::get_details_retry_info(). No new hardcoded endpoints. TLS features reorganized."
 
+[[audits.opentelemetry-otlp]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Retry/backoff promoted to always-on (3 attempts, backoff capped at 30s for server-provided delays and bounded by the exporter timeout; retried HTTP codes narrowed to 429/502/503/504) against the user-configured collector endpoint. Adds spec-mandated OTEL_EXPORTER_OTLP_*_INSECURE env vars, gRPC-only and secure-by-default: schemeless endpoints now resolve to https:// (previously passed through as-is). New 64 MiB request body limit enforced around compression; client-construction panics replaced with build errors; env parsing normalized (empty-as-unset, case-insensitive enums). No new unsafe, build scripts, fs access, or hardcoded endpoints."
+
 [[audits.opentelemetry-proto]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -968,6 +1328,12 @@ criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.0"
 notes = "Generated protobuf message code. Zero unsafe, no build.rs, no network. New with-serde feature (gated), profiles.v1development proto added. New base64/const-hex/serde deps are for the optional serde feature. prost/tonic bumped to 0.32."
 
+[[audits.opentelemetry-proto]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.0 -> 0.33.1"
+notes = "Generated protobuf code plus transform-layer refactors: serde(default) and string-encoded i64 oneof members, null/empty OTLP-JSON field tolerance (malformed values still error), span-grouping ownership rewrite, and an off-by-default file-descriptors feature embedding a static descriptor blob via include_bytes!. No unsafe, FFI, build scripts, network, fs, or env access added."
+
 [[audits.opentelemetry_sdk]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -979,6 +1345,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.31.0 -> 0.32.1"
 notes = "SDK in-memory processing. Zero unsafe, no build.rs, no new net/fs/env. BaggagePropagator now enforces W3C DoS limits (8192-byte/64-member caps on inbound baggage) - security improvement for a network-facing node. Fixed SpanExporter::shutdown default timeout bug (5ns -> 5s); 0.32.1 reverted a telemetry-suppression change causing a RefCell already borrowed panic. Added BoundCounter/BoundHistogram, portable-atomic for 32-bit. Breaking: shutdown/force_flush take &self; removed SimpleConcurrentLogProcessor; service.name fallback unknown_service:<exe>. Stratus uses SdkTracerProvider/BatchConfigBuilder/Resource (unaffected)."
+
+[[audits.opentelemetry_sdk]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.32.1 -> 0.33.1"
+notes = "No new unsafe/FFI/build-time execution/network/fs; env access unchanged (existing OTEL_* vars only, constants made public; env::current_exe() service-name fallback moved into a helper). Changes: additive ParentBasedSampler, batch-processor flush-race fix (batch size incremented before enqueue, reverted on failure), NaN/Infinity guards in aggregators, worker-termination Drop guard logging one diagnostic, and feature-gated self-observability counters (record/span counts and queue capacity only, via the app's existing meter provider). thiserror replaced by hand-written Display/Error impls."
 
 [[audits.phf]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -1021,6 +1393,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
 criteria = "safe-to-deploy"
 delta = "1.11.1 -> 1.15.0"
 notes = "Reviewed 1.11.1 -> 1.15.0 via cargo vet diff --mode local. The ~20k-line diff is dominated by the crate's generated sources: new/extended atomic impls for additional targets and architecture versions (imp/atomic64, atomic128, interrupt, detect), their tests, and docs. unsafe stays confined to the atomic intrinsic/asm implementations that define this crate, following its existing structure. build.rs reads CARGO_CFG_TARGET_* and PORTABLE_ATOMIC_* variables for compile-time target/feature detection only. Runtime behavior remains lock-free atomic operations over caller-provided memory."
+
+[[audits.potential_utf]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.1.4 -> 0.1.6"
+notes = "The mem::transmute calls on #[repr(transparent)] newtypes are replaced by raw-pointer casts (equivalent for &[u8]/&[u16]), and the Box<[u8]> -> Box<PotentialUtf8> transmute becomes a Box::into_raw/from_raw roundtrip, which is sound because repr(transparent) guarantees identical layout and the pointer keeps its allocator provenance. Remaining changes are doc fixes and workspace lint config."
 
 [[audits.prettyplease]]
 who = "Rodrigo Bronzelle"
@@ -1127,6 +1505,12 @@ criteria = "safe-to-deploy"
 delta = "0.9.2 -> 0.9.4"
 notes = "Reviewed local diff for security-sensitive behavior; no backdoors, suspicious code execution, network/process/filesystem exfiltration, or private data leakage found."
 
+[[audits.rand]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.10.3 -> 0.10.4"
+notes = "Only change is a hand-written Deserialize for UniformDuration that rejects deserialized sampler state which could panic in Duration::new (overflow/rejection-loop paths), plus docs on StdRng/fork/snapshot behavior. StdRng remains ChaCha12 with unchanged OS seeding."
+
 [[audits.rand_core]]
 who = "Rodrigo Bronzelle"
 criteria = "safe-to-deploy"
@@ -1150,6 +1534,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.4.9 -> 0.4.14"
 notes = "Reviewed 0.4.9 -> 0.4.14 via cargo vet diff. Unsafe footprint identical between versions (37 unsafe blocks, 12 unsafe fn, 7 unsafe impl, 3 transmute; 0 added unsafe/extern/transmute/Command/net/fs). Hardening: corrupted dense DFA deserialize now errors instead of panicking (#1295), shrink_to_fit memory trims, additive DFA::set_prefilter(), perf-literal-multisubstring no longer implies std. No new deps/IO/network/build scripts. MSRV unchanged 1.65. No RustSec advisories. stratus uses regex-automata only transitively (via regex)."
+
+[[audits.regress]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.10.4 -> 0.12.0"
+notes = "Large internal refactor: per-instruction icase/multiline flags instead of global flags, a new literal.rs lowering literals to memcmp-optimized byte sequences, const-generic byte matching, Loop1CharBody now implemented in pikevm (previously a panic, unreachable by construction), and a non-greedy-loop backtracking fix (#131). It adds hardening: MAX_NESTING_DEPTH=256 bounds parser recursion (previously unbounded, a stack-overflow vector for untrusted patterns), and a 256-node budget bounds optimizer loop unrolling. New panics are construction-bounded (chunk sizes come from chunks(16); Unicode case-fold classes max out at 4 = MAX_CHAR_SET_LENGTH, bounded by static Unicode tables, not pattern input); the one new get_unchecked indexes a static table with a binary-search-validated index. Backtracking budget behavior is unchanged."
 
 [[audits.revm]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1175,6 +1565,12 @@ criteria = "safe-to-deploy"
 delta = "30.2.0 -> 42.0.1"
 notes = "Facade crate; only re-export restructuring, opt-in feature flags, MSRV bump, dep churn. No new unsafe/FFI/build.rs in the revm crate itself; actual unsafe lives in sub-crates audited separately."
 
+[[audits.revm]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.1 -> 43.0.3"
+notes = "Umbrella crate: dependency bumps to the 43.x revm subcrates, a new opt-in account-ext feature, and the asyncdb feature now also enables the context/handler fiber support, with re-exports of AsyncDb/ExecuteEvmAsync. No logic of its own changed."
+
 [[audits.revm-bytecode]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1186,6 +1582,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "7.0.2 -> 42.0.0"
 notes = "Diff 7.0.2->42.0.0 is a soundness-improving refactor. new_analyzed is now unsafe with an explicit padding-invariant contract plus debug asserts (#3557). analyze_legacy fixes an OOB raw-pointer advance via wrapping_add under a <end guard and hardens DUPN/SWAPN/EXCHANGE padding (#3752). JumpTable drops its cached raw *const u8 and manual unsafe Send/Sync in favor of Cow<'static,[u8]>; is_valid's bit"
+
+[[audits.revm-bytecode]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.0"
+notes = 'Version bump and revm-primitives dependency bump only; no src changes. CHANGELOG confirms "updated the following local packages: revm-primitives".'
 
 [[audits.revm-context]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1199,6 +1601,12 @@ criteria = "safe-to-deploy"
 delta = "10.1.2 -> 42.0.0"
 notes = "Version 10.1.2→42.0.0 adds Amsterdam EIPs (7702/7708/7843/7928/8037), GasParams restructuring, JournaledAccount refactor, transient-storage wrapper, Display impls. Only unsafe block (local.rs set_len(0)) is pre-existing and unchanged. No FFI/extern, transmute, ptr/raw, build.rs, fs, net, env, or data-exposure added. Dep churn is internal revm-* bumps plus a map-foldhash feature. No new security-se"
 
+[[audits.revm-context]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.3"
+notes = "Adds a feature-gated async_stack: FiberStack field to Evm (only compiled with asyncdb, which Stratus does not enable) and journal test updates. No journal inner-logic changes in the shipped src beyond tests."
+
 [[audits.revm-context-interface]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1210,6 +1618,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "11.1.2 -> 42.0.0"
 notes = "No new unsafe blocks, FFI, transmute, build.rs, fs/net/env, or data exposure. 'unsafe_' names are a journal-warning convention with safe bodies; Arc::as_ptr cast only feeds Hash without dereference. Changes are EIP trait additions, GasTracker/JournaledAccount/AnyError refactors, dep churn, and MSRV bump."
+
+[[audits.revm-context-interface]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.2"
+notes = "New absorb_returned_reservoir on GasTracker reconciles a child's returned state-gas reservoir with the parent's spilled regular gas in LIFO order, using saturating arithmetic (can't mint gas). Amsterdam gas table updates track the new primitives constants. account-ext journal entries (ExtensionChange revert) are cfg-gated off by default. DummyHost now reports the Amsterdam flag from its spec instead of hardcoding false."
 
 [[audits.revm-database]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1223,6 +1637,12 @@ criteria = "safe-to-deploy"
 delta = "9.0.2 -> 42.0.0"
 notes = "No unsafe/FFI/raw-pointers/transmute added (zero source-level hits). No build.rs (build=false), no build-time execution, no new fs/env/net/process access, no telemetry, no outbound IPC. Only new std imports are Box/Cow/Vec/Arc. AlloyDB network code is opt-in and pre-existing; its diff only refactors the error type and replaces a block.unwrap() panic with a typed BlockNotFound error. New BlockHashC"
 
+[[audits.revm-database]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.1"
+notes = "Functional fix: newly created contract code is now inserted into the cache's contracts map before the transition is returned, so code_by_hash works before the transition merge (#3855). drain() replaced by mem::take (equivalent move-out semantics), plus a regression test. Pure in-memory accounting."
+
 [[audits.revm-database-interface]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1234,6 +1654,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "8.0.3 -> 42.0.0"
 notes = "Diff (8.0.3 to 42.0.0) contains only safe Rust: new trait methods (storage_by_account_id, BAL fallback), a new in-memory bal.rs (EIP-7928 Block Access List data structures), thiserror derive, const fn additions, MSRV bump 1.88->1.91, and a tokio block_in_place refactor. No unsafe, FFI, transmute, raw pointers, build.rs, network, filesystem, env access, or telemetry anywhere in the diff. All grep h"
+
+[[audits.revm-database-interface]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.1"
+notes = "Rewrites async_db.rs into a corosensei-backed fiber executor (new optional dep): a 1 MiB reusable coroutine stack per EVM lets synchronous Database impls block on async I/O. The unsafe code (thread-local NonNull<CurrentFiber> reset on drop, Context lifetime transmutes that are passed back on resume, unsafe impl Send justified by the fiber's Send boundary, force_reset after cancellation) follows corosensei's documented patterns and is entirely behind the asyncdb feature, which Stratus does not enable; the default build only gains the re-exports."
 
 [[audits.revm-handler]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1253,6 +1679,12 @@ criteria = "safe-to-deploy"
 delta = "11.2.0 -> 42.0.1"
 notes = "Only pre-existing unsafe block (end_init token), unchanged; no FFI, build.rs, env, network, or fs. Changes are EIP alignment, gas-accounting, and structural refactors."
 
+[[audits.revm-handler]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.1 -> 43.0.3"
+notes = 'Main change is handle_reservoir_remaining_gas adopting the child reservoir via the new LIFO absorb_returned_reservoir instead of blind overwrite — fixes sibling state-gas refills being lost (tested). The unsafe NonNull fiber entry points (transact_one_async, system-call async) are #[cfg(feature = "asyncdb")], gated on the exclusive &mut self borrow of the stack slot, and not compiled in Stratus.'
+
 [[audits.revm-inspector]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1271,6 +1703,12 @@ criteria = "safe-to-deploy"
 delta = "11.2.0 -> 42.0.1"
 notes = "Pure Rust source changes (EIP semantics, Inspector trait frame_start/frame_end + log_full, CountInspector HashMap->fixed array, ResultGas plumbing, const fn additions, revm-* internal dep bumps, MSRV 1.88->1.91). No build.rs, no unsafe/FFI/transmute/pointers, no network/IPC/telemetry, no runtime fs/env access, no build-time execution. Only benign match is 'extern crate alloc'. Attack surface uncha"
 
+[[audits.revm-inspector]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.1 -> 43.0.3"
+notes = "No src changes at all — only version and internal revm-crate dependency bumps in Cargo.toml plus changelog entries."
+
 [[audits.revm-inspectors]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1282,6 +1720,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.31.2 -> 0.42.0"
 notes = "Only new unsafe is `unsafe impl<T> Trace for Shared<T>{empty_trace!()}` on a private Rc<RefCell<T>> helper holding plain data and Rc-based GuardedNullableGc wrappers (no real boa Gc/JsObject); mirrors the pre-existing sound GuardedNullableGc pattern. The transmute in bindings.rs is unchanged context; two OpCode::new_unchecked calls were removed. No new FFI, build.rs, env::var, as_ptr/from_raw, net"
+
+[[audits.revm-inspectors]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.42.0 -> 0.44.2"
+notes = "The only new unsafe code is in js/bindings.rs: interpreter stack, memory, and DB references are transmuted to 'static to satisfy boa's capture requirement, but they are stored only in internal shared state, JS runs solely inside the with_scope callback, and StepScope/DbScope drop guards revoke the references on return or unwind (the guard also holds the memory Ref alive); JS receives copies (to_bigint, AlignedVec::from_iter), so no reference can escape the scope. This is a perf refactor replacing per-step clones, plus new tracing byte-budget limits, a cooperative interrupt flag, and boa 0.21->0.22 with optional num-bigint/ruint/alloy-eip2930 deps. The JS tracer feature executes operator-supplied tracer scripts, and the rest of the delta is tracing/serde logic with no fs/network/process access."
 
 [[audits.revm-interpreter]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1301,6 +1745,12 @@ criteria = "safe-to-deploy"
 delta = "28.0.0 -> 42.0.0"
 notes = "No new unsafe/FFI/build.rs/env/fs/network surface. Unsafe blocks are pre-existing stack/memory/gas ops with preserved bounds checks; Bytecode::new_analyzed newly marked unsafe (hardening + Miri test); #[unsafe(no_mangle)] is commented-out; dep bumps are internal revm workspace sync; MSRV bump only."
 
+[[audits.revm-interpreter]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.2"
+notes = "Security-relevant fixes in the right direction: CREATE now pre-checks call depth (EIP-8037) so a too-deep create pushes 0 without touching the destination account, and a failed memory resize in resize_memory_cold now returns MemoryOOG instead of continuing. Depth is plumbed through a new InputsImpl::depth field; stack copy switches to as_chunks::<32>() (equivalent chunking)."
+
 [[audits.revm-precompile]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1312,6 +1762,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "28.1.1 -> 42.0.1"
 notes = "Blake2 AVX2 SIMD module (blake2/avx2.rs) is vendored from blake2_simd (MIT), runtime-feature-detected via is_x86_feature_detected! with portable fallback — sound. BLS MSM p1_msm/p2_msm use from_raw_parts to reinterpret &[blst_scalar] as &[u8]; blst_scalar is #[repr(C)] with a single b:[u8;32] field, so the cast is layout-sound with correct len()*32 byte count. gmp-mpfr-sys FFI is NOT compiled (gmp feature off; modexp uses aurora-engine-modexp). All new unsafe is constrained and justified."
+
+[[audits.revm-precompile]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.1 -> 43.0.3"
+notes = "BLS12-381 pairing_check now calls blst_miller_loop_n via FFI with null-terminated pointer arrays built from local Vecs that outlive the call; the fused loop (unlike per-pair blst_miller_loop) mishandles infinity points, but both call sites are covered — the kzg/blst backend filters infinity pairs explicitly and the EIP-2537 path goes through pairing_check_bytes_generic, which skips infinity pairs before the backend. The blake2 portable rewrite unrolls rounds as const generics const-folding the SIGMA schedule and is cross-checked in-tree against a runtime-index reference and the EIP-152 test vector. Remaining changes are chunks_exact-to-as_chunks refactors and bench/test additions; no new deps, build scripts, fs/network, or obfuscated logic."
 
 [[audits.revm-primitives]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1325,6 +1781,12 @@ criteria = "safe-to-deploy"
 delta = "21.0.1 -> 42.0.0"
 notes = "Only unsafe in the diff is SpecId::try_from_u8 transmuting u8->Self (a #[repr(u8)] enum) after a `spec_id <= NEXT` range guard; discriminants are contiguous from FRONTIER=0 to AMSTERDAM so no invalid values are producible. Justified by making the fn const after dropping num_enum. Rest of diff is Cargo.toml churn (alloy-primitives bump, num_enum removed, MSRV 1.91), new pure-const EIP constant modu"
 
+[[audits.revm-primitives]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.0"
+notes = "Glamsterdam devnet-8 gas repricing: TX_VALUE_COST folds in the removed TRANSFER_LOG_COST (6,000), and EIP-8038 constants updated to match execution-specs (ACCOUNT_WRITE 9,000, CREATE_ACCESS now ACCOUNT_WRITE + COLD_ACCOUNT_ACCESS, access-list costs now cold-minus-warm). Constants only apply once the AMSTERDAM spec is selected."
+
 [[audits.revm-state]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1336,6 +1798,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "8.0.2 -> 42.0.0"
 notes = "Pure safe-Rust data-types crate. No build.rs, unsafe, FFI, transmute, network, fs, env, or process code in the diff. New BAL/EIP-7928 module, AccountId (NonMaxU32 wrapper), JournaledAccount, and refactors are all safe data plumbing. The only 'extern' is 'extern crate alloc as std;' (benign no_std alias). Dependency churn (alloy-eip7928, nonmax added; bitflags/bytecode/primitives bumped) and MSRV 1"
+
+[[audits.revm-state]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "42.0.0 -> 43.0.1"
+notes = "New opt-in AccountExtension (ThinArc-backed inline byte payload, account-ext feature, off in Stratus) with journal/BAL plumbing, plus serde support. The one behavior change on the default path: AccountSerde deserialize field order was reordered to match Serialize — fixes silent misdecoding in positional formats (bincode/postcard), verified by a populated round-trip test; a compatibility note for anything that persisted old-format binary state, but not a security issue."
 
 [[audits.ripemd]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -1361,6 +1829,18 @@ criteria = "safe-to-deploy"
 delta = "1.16.0 -> 1.17.2"
 notes = "Reviewed 1.16.0->1.17.2: functions depending on reciprocal division now marked unsafe and call sites updated; MSRV bumped, serde_core split; added ark-ff 0.5 support and minor API cleanups. Unsafe blocks guarded by explicit precondition checks; no new ambient capabilities."
 
+[[audits.ruint]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.17.2 -> 1.21.1"
+notes = "The bulk is const-ification of the arithmetic API plus new documented strict_* methods (panicking variants), a rework of the limb algorithms (Knuth division with a new rem_nxm_spare_limb for Montgomery reduction, x86_64 _subborrow_u64/div_2x1 intrinsics, addmul_nx1 with length-equality safety contracts), and formatting/parsing micro-optimizations (raw-pointer iterators, write_volatile black-box hacks — safe writes to locals). Every unsafe site carries a verifiable slice-length or type-size invariant, the bytes.rs cast() reads are guarded by BYTES == LIMBS*8 consts, and the new build.rs only emits pyo3 cfgs. Arithmetic semantics (checked/overflowing/wrapping) are unchanged on the call paths; the crate's proptest suite covers the division rewrite, and these versions are already exercised in production by the alloy/revm ecosystem."
+
+[[audits.rustc-hash]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.1.3"
+notes = "wrapping_mul replaces checked mul (identical semantics, drops debug-build overflow paths), the hash_bytes bulk loop now uses split_first_chunk (removing an unreachable panic), and architecture dispatch picks the 128-bit-multiply path for aarch64/x86_64/wasm-wide-arithmetic. rand 0.9 is only in the optional rand feature used for test-state seeding."
+
 [[audits.rustc_version]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
@@ -1372,6 +1852,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.5.3 -> 0.7.0"
 notes = "Bridges rustls to OS trust stores (most crypto-relevant). Linux fallback (what stratus uses) + mod.rs/apple.rs diffs reviewed: clean eager-init refactor replacing lazy OnceCell<Arc<WebPkiServerVerifier>> + Mutex<extra_roots> with eager Arc<WebPkiServerVerifier>; CryptoProvider now a required constructor arg; extra-root parse errors forwarded to caller. Cert-verification logic UNCHANGED - verify_server_cert/verify_tls12/13 still delegate to rustls WebPkiServerVerifier; crate only loads platform roots. with_platform_verifier() now returns Result (surfaces root-load failures instead of panicking - safety improvement). MSRV 1.71->1.85. Breaking API changes absorbed by parent consumers; stratus does not use it directly."
+
+[[audits.ryu-js]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.0.2 -> 1.0.4"
+notes = "Formatting/doc cleanup plus two real fixes: removed a dead vp /= 10 in the f2s digit-stripping loop, and the to_fixed rounding loop now checks the buffer boundary before reading, fixing an out-of-bounds read when rounding carries through all integer digits (9 -> 10). Unsafe pointer code only changed idiom (offset -> add/sub, isize -> usize Cursor indices); buffer-size invariants unchanged."
 
 [[audits.security-framework]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -1402,6 +1888,12 @@ who = "Rodrigo Bronzelle <rodrigo.bronzelle@cloudwalk.io>"
 criteria = "safe-to-deploy"
 version = "1.0.149"
 notes = "1.0.145 -> 1.0.149 reviewed via cargo vet diff --mode local. Main change is float formatting backend switch from ryu to zmij plus parser/format normalization and tests; no new unsafe blocks, network/filesystem access, proc-macro, or suspicious build-time behavior in serde_json diff."
+
+[[audits.serde_json]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.0.150 -> 1.0.154"
+notes = "Parsing-side changes are correctness fixes: -0 now skips the i64 parse (a 2-byte string compare, preserving negative-zero in Value), as_f32 filters non-finite results, and invalid-UTF-8 errors now report the real byte position (saturating arithmetic). The new unsafe RawValue::from_string_unchecked is an opt-in API with a documented caller contract; it does not touch the untrusted-input parser. preserve_order in no_std builds hashes with foldhash, which has reduced HashDoS resistance — under std (this node) it stays on std's RandomState."
 
 [[audits.serde_with]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
@@ -1469,11 +1961,29 @@ criteria = "safe-to-deploy"
 delta = "1.16.1 -> 1.16.2"
 notes = "Two upstream soundness fixes: SmallVec gains a PhantomData<A::Item> marker so dropck tracks element ownership when may_dangle is active (PR #594), and retain is rewritten around a PanicGuard that keeps the vector consistent when the predicate or an element Drop panics — unprocessed tail preserved, length corrected, double-drop eliminated (PR #596). Both carry new compile-fail and panic-path tests upstream."
 
+[[audits.strum]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.27.2 -> 0.28.0"
+notes = "Runtime-code change confined to the ParseError Display impl moving from std::fmt to core::fmt with an identical match body; the rest is version/MSRV bumps (rust-version 1.66.1->1.71, phf 0.12->0.13, strum_macros 0.27->0.28) and doc formatting. No unsafe, FFI, build scripts, network, fs, or env access."
+
+[[audits.strum_macros]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.27.2 -> 0.28.0"
+notes = "All changes are derive-output generation: reworked EnumString generator (infallible From<&str> when a default variant exists, otherwise TryFrom<&str> with configurable error type, optional phf::phf_map! static), EnumDiscriminants attribute passthrough via parsed syn::Meta with the same ATTRIBUTES_TO_COPY whitelist, and fully path-qualified #[automatically_derived] trait impls. is_digit(10) -> is_ascii_digit() in case-style helpers. build = false, proc-macro crate consuming only the annotated enum's token stream."
+
 [[audits.syn]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "2.0.104 -> 3.0.3"
 notes = "syn 2.0→3.0 API redesign. Only library-src unsafe change is src/buffer.rs modernizing ptr.offset(1)→ptr.add(1) and ptr.offset(-1)→ptr.sub(1) — same pre-existing constrained token-buffer cursor arithmetic, no new unsafe surface; new peek_punct reuses existing internal unsafe bump_ignore_group. No build.rs, no env::var, no transmute/as_ptr/from_raw/dlopen/libc/Command::/std::net/std::fs in src. All "
+
+[[audits.syn]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "3.0.3 -> 3.0.10"
+notes = "Parser fixes: rejecting <- (with a helpful error), no longer treating lifetime-only groups as expressions, :: vs : label disambiguation, error-span mapping in LitStr::parse, and a refactor of the fixup precedence scan. Also adds Punctuated::retain. It parses developer-authored token streams at compile time, so generated code risk is nil."
 
 [[audits.syn-solidity]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1486,6 +1996,18 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.6.1"
 notes = "Diff is minimal and confined to Cargo.toml (version bump only, build=false, no new deps) plus 3 source files: stmt/mod.rs adds a `delete` keyword parser branch (routes to Stmt::Expr, with cfg(test) tests), type/mod.rs removes a deprecated is_one_word method, variable/mod.rs refactors fmt_eip712 to recurse into Type::Array for EIP-712 formatting. No unsafe, FFI, transmute, build.rs, network, fs/env"
+
+[[audits.syn-solidity]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "1.6.1 -> 1.7.3"
+notes = "No src changes; only version bump and lint-key renames in Cargo.toml. The syn-based Solidity AST/parsing crate is unchanged."
+
+[[audits.synstructure]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.13.2 -> 0.14.0"
+notes = "The major bump is the syn 2->3 dependency; source changes are match-guard refactors in merge_generics and populating the new attrs field on synthesized PredicateType/TypePath nodes that syn 3 requires. Generated code semantics are unchanged."
 
 [[audits.sysinfo]]
 who = "Droid (cargo-vet automation)"
@@ -1510,6 +2032,18 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "3.23.0 -> 3.24.0"
 
+[[audits.temporal_rs]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.0.6 -> 0.2.6"
+notes = "Major restructure of the Temporal implementation: modules renamed/reorganized (date -> plain_date, timezone -> time_zone), a new TimeZoneProvider abstraction delegating to the new timezone_provider crate, host-clock hooks, and a builtins/compiled layer. The crate is #![forbid(unsafe_code)], has no build.rs, and no env/process/network/filesystem access anywhere in src (host clock access is behind an injectable trait, and the lock shows boa compiles temporal_rs with default-features off, so even iana-time-zone/sys hooks stay out). Panics/unwraps are confined to #[cfg(test)] modules; parsing paths return TemporalResult via the temporal_unwrap helper, and duration parsing uses checked arithmetic. New deps (icu_calendar, calendrical_calculations, timezone_provider, writeable) are pure data/calendar crates."
+
+[[audits.thin-vec]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.20 -> 0.2.21"
+notes = "FromIterator now seeds with_capacity from the iterator's size hint, and new Index/IndexMut impls delegate to the Deref slice so bounds checking is Rust's own. ZST non-allocation doc corrections. No unsafe changes."
+
 [[audits.tikv-jemalloc-sys]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1521,6 +2055,30 @@ who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
 delta = "0.6.0 -> 0.6.1"
 notes = "Reviewed 0.6.0->0.6.1: crate restructured but runtime logic unchanged aside from cfg align tables (mipsel/powerpc64le now use 16 byte max_align); added tests/background thread docs and new wrapper features mapping to sys crate; no new unsafe and allocator paths still delegate to ffi."
+
+[[audits.time]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.3.47 -> 0.3.55"
+notes = "~25.7k insertions across 125 files; roughly half is tests/integration churn (~13k) plus benchmarks, leaving ~11.3k in src: a new Timestamp type, DateIter/MonthIter/WeekdayIter, format-description v3 parsing, PlainDateTime rename, rand 0.8/0.9/0.10 distribution impls, and a rewrite of digit formatting that drops the itoa dependency in favor of fixed MaybeUninit buffers written via unsafe helpers with documented range contracts (unsafe occurrences rise 43->158, all following the crate's ranged-type new_unchecked pattern: values bounded by deranged types, from_utf8_unchecked only on ASCII-delimited prefixes of &str inputs, buffers sized by the type bounds). Runtime string parsing adds week-number/year components with checked combinators and zero panicking constructs in the parsing paths. Cargo.toml changes are dep bumps (deranged 0.5.8, num-conv 0.2.2, optional rand 0.10, time-core 0.1.9, time-macros =0.2.32); sys/FFI diffs are trivial renames, js-sys interop is wasm-gated, and build = false."
+
+[[audits.time-macros]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.27 -> 0.2.32"
+notes = "~2k insertions across 22 files: a new timestamp! proc macro that emits const { unsafe { Timestamp::__new_unchecked(..) } } (compile-time const evaluation range-asserts the values, so edge-case literals like timestamp!(-1.0) or timestamp!(1.99999999995) that compute nanoseconds=1e9 fail compilation with E0080 instead of producing an invalid constant), a compile-time optimization pass over parsed format-description ASTs (pure tree rewriting of literals, verified against output equivalence in tests), and renames in generated code (PrimitiveDateTime->PlainDateTime, i64 token emission). Generated code consists of const-checked constructors and format-item arrays; the only dependency is num-conv 0.2.2, and macros operate solely on the token stream."
+
+[[audits.timezone_provider]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "0.2.6"
+notes = "boa-dev's IANA tzdata provider; the data is baked into the binary as databake-generated static byte blobs, and the only unsafe blocks are zerovec/zerotrie from_bytes_unchecked on those build-time-generated constants — the standard ICU4X compiled-data pattern, sound because the bytes are crate-controlled, not input-controlled. Filesystem access exists only in feature-gated code that stratus does not compile: FsTzdbResolver (reads /usr/share/zoneinfo/<id>) is behind the tzif feature and TzdbDataSource/datagen behind datagen — the lock confirms neither resolves (boa enables only experimental_tzif, a pure in-memory zero-copy trie lookup). Where the fs code does exist it rejects identifiers containing /-prefix or . for path traversal. Attacker input only reaches trie lookups against fixed embedded data; the two panic!s in posix.rs fire only on malformed embedded blobs."
+
+[[audits.tinystr]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.8.1 -> 0.8.5"
+notes = "New const decimal-to-ASCII formatter bounds its digit loop by array length, and the AsciiByte case conversions transmute a u8 after std ASCII case ops — the result always stays within 0..128, which repr(u8) AsciiByte fully covers, so the enum is never given an invalid discriminant. serde switched to serde_core."
 
 [[audits.tonic]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
@@ -1588,11 +2146,23 @@ criteria = "safe-to-deploy"
 delta = "0.32.0 -> 0.33.0"
 notes = "Headline change: avoid deadlock when entering a span (#251, breaking) - a concurrency safety fix. Removed direct deps on opentelemetry_sdk/thiserror/rustversion. New layer/filtered.rs + otel_context.rs. 3 unsafe (up from 1) are standard downcast_raw trait-object downcasting with SAFETY comments. Stratus uses tracing_opentelemetry::layer().with_tracer() (API preserved, unaffected)."
 
+[[audits.tracing-opentelemetry]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.34.0"
+notes = "Dependency-only release: the opentelemetry requirement moves 0.32->0.33 plus dev-dependency bumps and a changelog entry; the crate's own source is untouched."
+
 [[audits.tracing-subscriber]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 delta = "0.3.20 -> 0.3.23"
 notes = "0.3.21 yanked (depended on yanked tracing 0.1.42), 0.3.22 fixed that, 0.3.23 adds an option to disable ANSI sanitization (#3484; the RUSTSEC-2025-0055 ANSI-injection fix was already in 0.3.20). unsafe 15->26 all downcast_raw delegations through layered/tuple subscribers (#3379 - standard Subscriber/Layer downcast pattern, correctness improvement). Registry exit now decrements local span ref only; removed clone_span on enter for perf. tracing dep 0.1.41->0.1.43. Historical RUSTSEC-2025-0055 patched >=0.3.20; 0.3.23 OK."
+
+[[audits.triomphe]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+version = "0.1.17"
+notes = "Reviewed full source and the 0.1.16->0.1.17 delta. Changes are const-ification (via a sound ManuallyDrop transmute helper) plus two genuine soundness fixes relevant to revm-state's Arc usage: OffsetArc::make_mut is rewritten with a DropGuard so a panic inside T::clone/Drop can no longer desync the refcount or leak/double-drop the strong count (backed by a re-entrant-panic test), and ArcUnion::drop reconstructs the Arc from the provenance-preserving raw pointer (ArcBorrow::to_raw) instead of a &T, with usize tag arithmetic replaced by provenance-preserving map_addr. No new dependencies; unsafe blocks carry invariants and Miri/TSAN run in CI."
 
 [[audits.uuid]]
 who = "Claude / cargo-vet auditor"
@@ -1702,11 +2272,47 @@ criteria = "safe-to-deploy"
 delta = "0.50.0 -> 0.51.0"
 notes = "Reviewed local diff for security-sensitive behavior; no backdoors, suspicious code execution, network/process/filesystem exfiltration, or private data leakage found."
 
+[[audits.writeable]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.6.2 -> 0.6.4"
+notes = "Entirely safe code: new Concat writeable, replace.rs, and impl_writeable_delegate! macros that forward fmt::Write calls. No new dependencies beyond metadata changes."
+
 [[audits.xsum]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "0.1.6"
 notes = "Pure-Rust exact FP summation (Neal's xsum). unsafe_code=forbid, no build.rs, no deps, no FFI/fs/net/env. Only safe numeric `as` casts + bitwise ops on f64. No capability surface; nothing to unvet."
+
+[[audits.yoke]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.8.0 -> 0.8.4"
+notes = "Fixes a real soundness bug: CartableOptionPointer's Send/Sync impls had swapped bounds (Send where C: Sync) — now correct, with a Miri test. Transmutes become pointer casts, transform_mut is hoisted into a helper that adds an R: 'static bound closing a lifetime-leak path, and the new map_with_cart family documents its cart-borrowing safety argument. Net effect is stricter unsafe handling."
+
+[[audits.yoke-derive]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.8.1 -> 0.8.4"
+notes = "Proc-macro refactor: lifetime analysis split into lifetimes.rs/visitor.rs, raw identifiers (r#...) handled, and the generated Yokeable impls now emit pointer casts (&*(self as *mut Self as *mut Self::Output)) instead of mem::transmute. syn bumped 2->3. Generated code is the same covariant-lifetime pattern as before, emit-only, no runtime component."
+
+[[audits.zerotrie]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.2.2 -> 0.2.5"
+notes = "Mostly docs/lints plus a new cursor-based get_with_write_fn and a dense.rs 2D-trie module whose lookup uses checked_mul/checked_add and bounds-checked ZeroVec::get, returning None on malformed matrices instead of panicking or reading OOB. The one unsafe change (transmute to pointer cast in PerfectByteHashMap::from_bytes) is layout-equivalent. serde moved to the lighter serde_core dependency; no new attack surface on attacker-controlled trie bytes."
+
+[[audits.zerovec]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.11.4 -> 0.11.9"
+notes = "Unsafe work is all hardening: cast_box and VarZeroCow::new_owned rewritten to preserve unique Box provenance for DST VarULE round-trips, index math gains checked_mul, OptionVarULE::from_bytes_unchecked gains a debug_assert against the bytes.len()-1 underflow, and NonZeroU8 transmutes are replaced with new_unchecked on validated non-zero values. Schemars is a new optional feature (schema emission only). Bounds/validation on untrusted bytes got stricter."
+
+[[audits.zerovec-derive]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"
+criteria = "safe-to-deploy"
+delta = "0.11.2 -> 0.11.7"
+notes = "Enum-ULE codegen rewritten to validate via exact discriminant match arms instead of the old min/max range check (correctness fix for sparse enums) and to reconstruct via validated from_unaligned rather than transmute-to-enum. Added tests include Miri and malformed-bytes rejection tests. Generated unsafe is reduced and better guarded."
 
 [[audits.zmij]]
 who = "Rodrigo Bronzelle <rodrigo.bronzelle@cloudwalk.io>"

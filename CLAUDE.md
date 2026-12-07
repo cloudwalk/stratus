@@ -19,7 +19,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 - `just check` - Check compilation without generating code
 - `just lint` - Format and lint all code (Rust + TypeScript)
 - `just lint-check` - Check formatting and run clippy with strict warnings
-- `just test` - Run Rust tests with coverage reporting
+- `just test` - Run Rust tests (`COVERAGE=1` adds llvm-cov reporting)
 - `just clean` - Clean build artifacts
 
 ### Running Stratus
@@ -27,7 +27,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 - `just stratus` or `just run` - Run as leader node (development mode)
 - `just stratus-follower` - Run as follower node
 - `RELEASE=1 just run` - Run optimized release version
-- `just stratus-test` - Run with test coverage instrumentation
+- `just stratus-test` - Run the leader node for tests (`COVERAGE=1` instruments the build)
 
 ### Database & Storage
 
@@ -38,7 +38,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 
 ### Testing
 
-- `just test` - Unit tests with coverage
+- `just test` - Unit tests
 - `just e2e-stratus` - End-to-end tests with Stratus
 - `just e2e-hardhat` - End-to-end tests with Hardhat
 - `just e2e-leader-follower-up` - Leader-follower integration tests
@@ -104,7 +104,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 
 ### Test Types
 
-1. **Unit tests**: `cargo test` with coverage via `cargo llvm-cov`
+1. **Unit tests**: `cargo test` (`COVERAGE=1` adds coverage via `cargo llvm-cov`)
 2. **E2E tests**: Hardhat/TypeScript tests against running Stratus instance
 3. **Integration tests**: CloudWalk contracts testing
 4. **Performance tests**: TPS benchmarks and profiling
@@ -120,9 +120,9 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 ### Running Tests
 
 - Always use `just` recipes for consistent test execution
-- Tests automatically instrument code for coverage
+- Tests run with coverage only when `COVERAGE=1` is set
 - E2E tests start/stop Stratus instances automatically
-- Use `just run-test <recipe>` for tests with coverage and cleanup
+- Use `just run-test <recipe>` for tests with node cleanup; add `COVERAGE=1` for coverage
 
 ## Dependencies and Tools
 
