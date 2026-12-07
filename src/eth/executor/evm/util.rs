@@ -117,20 +117,26 @@ impl BlockEnvExt for BlockEnv {
     }
 }
 
-/// Builds a revm EVM. `is_call` marks call-flavored EVMs, which skip the nonce, EIP-3607 and
-/// chain-id checks; transaction EVMs enforce them.
-pub fn create_evm<DB: Database>(chain_id: u64, spec: SpecId, db: DB, is_call: bool) -> GeneralRevm<DB> {
+/// Applies an execution profile: call inputs use the call gas limit and skip the nonce, EIP-3607
+/// and chain-id checks; transaction inputs enforce them.
+pub fn apply_input_profile<DB: Database, I>(evm: &mut GeneralRevm<DB, I>, is_call: bool) {
+    evm.cfg.tx_chain_id_check = !is_call;
+    evm.cfg.disable_nonce_check = is_call;
+    evm.cfg.disable_eip3607 = is_call;
+}
+
+/// Builds a revm EVM with the strict transaction profile: the nonce, EIP-3607 and chain-id checks
+/// are enforced. Call-flavored executions reconfigure the profile per input at execution time
+/// with [`apply_input_profile`].
+pub fn create_evm<DB: Database>(chain_id: u64, spec: SpecId, db: DB) -> GeneralRevm<DB> {
     let ctx = Context::new(db, spec)
         .modify_cfg_chained(|cfg_env| {
             cfg_env.chain_id = chain_id;
             cfg_env.spec = spec;
-            cfg_env.tx_chain_id_check = !is_call;
             cfg_env.limit_contract_initcode_size = None;
-            cfg_env.disable_nonce_check = is_call;
             cfg_env.max_blobs_per_tx = None;
             cfg_env.tx_gas_limit_cap = None;
             cfg_env.blob_base_fee_update_fraction = None;
-            cfg_env.disable_eip3607 = is_call;
             cfg_env.limit_contract_code_size = Some(usize::MAX);
             cfg_env.memory_limit = (1 << 32) - 1;
             cfg_env.disable_balance_check = false;

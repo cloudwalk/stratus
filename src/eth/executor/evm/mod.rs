@@ -36,6 +36,7 @@ use crate::eth::executor::config::EvmConfig;
 use crate::eth::executor::evm::types::EvmInput;
 use crate::eth::executor::evm::types::InspectorInput;
 use crate::eth::executor::evm::util::EvmExt;
+use crate::eth::executor::evm::util::apply_input_profile;
 use crate::eth::executor::evm::util::create_evm;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::storage::StorageError;
@@ -50,34 +51,23 @@ pub type RevmResultAndState = ExecResultAndState<RevmExecResult>;
 pub struct Evm {
     evm: GeneralRevm<RevmSession>,
 
-    /// Gas limit for the executions this EVM was built for: call EVMs follow the call limit,
-    /// transaction EVMs follow the transaction limit.
-    max_gas_limit: u64,
-
-    /// Executor EVM settings, kept so inspections can reexecute transactions at the transaction
-    /// limit even when running on a call EVM.
+    /// Executor EVM settings: each execution resolves its gas limit from the input's profile, and
+    /// inspections reexecute transactions at the transaction limit even when running on a call EVM.
     evm_config: EvmConfig,
 }
 
 impl Evm {
     /// Creates a new instance of the Evm.
     ///
-    /// `is_call` marks call-flavored EVMs: their executions follow the call gas limit and skip
-    /// the nonce, EIP-3607 and chain-id checks; transaction EVMs enforce them.
-    pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig, is_call: bool) -> Self {
+    /// No profile is fixed here: each execution takes its gas limit and validation checks from
+    /// the input's [`EvmInput::IS_CALL`].
+    pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
         tracing::info!(?config, "creating revm");
 
         let chain_id = config.executor_chain_id;
 
-        let max_gas_limit = if is_call {
-            config.evm.call_max_gas_limit
-        } else {
-            config.evm.transaction_max_gas_limit
-        };
-
         Self {
-            evm: create_evm(chain_id, config.evm.spec, RevmSession::new(storage), is_call),
-            max_gas_limit,
+            evm: create_evm(chain_id, config.evm.spec, RevmSession::new(storage)),
             evm_config: config.evm,
         }
     }
@@ -86,8 +76,15 @@ impl Evm {
     pub fn execute<Input: EvmInput>(&mut self, input: Input) -> Result<(RevmResultAndState, ExecutionMetrics), StratusError> {
         let metrics_context = input.metrics_context();
 
+        apply_input_profile(&mut self.evm, Input::IS_CALL);
+        let gas_limit = if Input::IS_CALL {
+            self.evm_config.call_max_gas_limit
+        } else {
+            self.evm_config.transaction_max_gas_limit
+        };
+
         self.evm.journaled_state.database.reset(input.target_state());
-        input.fill_env(&mut self.evm, self.max_gas_limit);
+        input.fill_env(&mut self.evm, gas_limit);
 
         let tx = std::mem::take(&mut self.evm.tx);
         let evm_result = self.evm.transact(tx);
@@ -158,7 +155,8 @@ impl Evm {
         let spec = self.evm.cfg.spec;
 
         let mut cache_db = CacheDB::new(&self.evm.journaled_state.database);
-        let mut evm = create_evm(inspect_input.chain_id.unwrap_or_default().into(), spec, &mut cache_db, true);
+        let mut evm = create_evm(inspect_input.chain_id.unwrap_or_default().into(), spec, &mut cache_db);
+        apply_input_profile(&mut evm, true);
 
         // Execute all transactions before target tx_hash
         for tx in block.transactions.into_iter() {

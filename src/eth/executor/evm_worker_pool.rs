@@ -83,7 +83,7 @@ impl EvmWorkerPool {
 
     /// Function executed by the unified EVM pool worker threads.
     fn worker(task_name: &str, storage: Arc<StratusStorage>, config: ExecutorConfig, task_rx: crossbeam_channel::Receiver<QueuedTask>) {
-        let mut evm = Evm::new(Arc::clone(&storage), &config, true);
+        let mut evm = Evm::new(Arc::clone(&storage), &config);
 
         while let Ok(task) = task_rx.recv() {
             if GlobalState::is_shutdown_warn(task_name) {
@@ -92,7 +92,7 @@ impl EvmWorkerPool {
 
             if let Err(StratusError::Executor(ExecutorError::Panic { err: panic_err })) = task.execute(&mut evm) {
                 tracing::error!(?panic_err, "executor panicked; recreating EVM");
-                evm = Evm::new(Arc::clone(&storage), &config, true);
+                evm = Evm::new(Arc::clone(&storage), &config);
             }
         }
         warn_task_tx_closed(task_name);

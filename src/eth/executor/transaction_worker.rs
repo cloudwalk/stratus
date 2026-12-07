@@ -49,7 +49,7 @@ impl TransactionWorker {
         let config = *config;
 
         let thread = spawn_thread(TASK_NAME, move || {
-            let mut evm = Evm::new(Arc::clone(&storage), &config, false);
+            let mut evm = Evm::new(Arc::clone(&storage), &config);
 
             loop {
                 let task = match task_rx.recv() {
@@ -65,7 +65,7 @@ impl TransactionWorker {
                 };
                 if let Err(StratusError::Executor(ExecutorError::Panic { err: panic_err })) = task.execute(&storage, &miner, &mut evm) {
                     tracing::error!(?panic_err, "executor panicked; recreating EVM");
-                    evm = Evm::new(Arc::clone(&storage), &config, false);
+                    evm = Evm::new(Arc::clone(&storage), &config);
                 }
             }
         });
