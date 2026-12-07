@@ -37,22 +37,22 @@ impl Drop for DropTimer {
 /// Interval between shutdown checks while blocked waiting for a permit.
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Counting unit of a semaphore counter, the smallest positive step it moves by.
-pub trait One: Sized {
-    /// Returns the counting unit, one.
-    fn one() -> Self;
+/// Counting unit and empty state of a semaphore counter.
+pub trait ZeroAndOne {
+    /// The empty state, zero: the counter blocks when no permits remain.
+    const ZERO: Self;
+    /// The counting unit, one: the smallest positive step the counter moves by.
+    const ONE: Self;
 }
 
-impl One for usize {
-    fn one() -> Self {
-        1
-    }
+impl ZeroAndOne for usize {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
 }
 
-impl One for i32 {
-    fn one() -> Self {
-        1
-    }
+impl ZeroAndOne for i32 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
 }
 
 /// Bounded semaphore holding the remaining permits, shutdown-aware.
@@ -73,14 +73,14 @@ pub struct SemaphoreInner<T> {
 /// Semaphore permit released on drop.
 pub struct Permit<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + ZeroAndOne + Copy,
 {
     sem: Arc<SemaphoreInner<T>>,
 }
 
 impl<T> Semaphore<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + ZeroAndOne + Copy,
 {
     pub fn new(permits: T) -> Self {
         Self {
@@ -101,26 +101,26 @@ where
 
 impl<T> SemaphoreInner<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + ZeroAndOne + Copy,
 {
     /// Acquires a permit, blocking while none are available.
     /// Returns an error when the application starts shutting down.
     pub fn acquire_slot(&self) -> Result<(), StateError> {
         let mut permits = self.permits.lock();
-        while *permits <= T::default() {
+        while *permits <= T::ZERO {
             if GlobalState::is_shutdown() {
                 return Err(StateError::StratusShutdown);
             }
             self.cvar.wait_for(&mut permits, SHUTDOWN_POLL_INTERVAL);
         }
-        *permits = *permits - T::one();
+        *permits = *permits - T::ONE;
         Ok(())
     }
 
     /// Releases a permit taken by acquire_slot or admit_relaxed.
     pub fn release_slot(&self) {
         let mut permits = self.permits.lock();
-        *permits = *permits + T::one();
+        *permits = *permits + T::ONE;
         self.cvar.notify_one();
     }
 }
@@ -135,7 +135,7 @@ impl SemaphoreInner<i32> {
 
 impl<T> Drop for Permit<T>
 where
-    T: Add<Output = T> + Sub<Output = T> + PartialOrd + Default + One + Copy,
+    T: Add<Output = T> + Sub<Output = T> + PartialOrd + ZeroAndOne + Copy,
 {
     fn drop(&mut self) {
         self.sem.release_slot();
