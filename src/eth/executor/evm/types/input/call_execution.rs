@@ -74,6 +74,8 @@ impl CallExecutionInput {
 }
 
 impl EvmInput for CallExecutionInput {
+    const IS_CALL: bool = true;
+
     fn fill_block_env<DB: Database, I>(&self, evm: &mut GeneralRevm<DB, I>) {
         evm.block.timestamp = U256::from(*self.block_timestamp);
         evm.block.number = U256::from(self.block_number.as_u64());

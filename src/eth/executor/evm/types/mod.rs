@@ -27,26 +27,3 @@ pub use output::transaction_execution::TransactionExecutionResult;
 
 pub type ContextWithDB<DB> = Context<BlockEnv, TxEnv, CfgEnv, DB, Journal<DB>>;
 pub type GeneralRevm<DB, I = ()> = RevmEvm<ContextWithDB<DB>, I, EthInstructions<EthInterpreter, ContextWithDB<DB>>, EthPrecompiles, EthFrame>;
-
-/// Classification of an EVM by the kind of execution it performs. Used to route
-/// work to the right EVM worker pool and as a metrics label.
-#[derive(Clone, Copy)]
-pub enum EvmKind {
-    Transaction,
-    CallPast,
-    CallPresent,
-    Inspect,
-}
-
-impl EvmKind {
-    pub fn is_call(&self) -> bool {
-        match self {
-            EvmKind::Transaction => false,
-            EvmKind::CallPast | EvmKind::CallPresent | EvmKind::Inspect => true,
-        }
-    }
-
-    pub fn is_transaction(&self) -> bool {
-        !self.is_call()
-    }
-}
