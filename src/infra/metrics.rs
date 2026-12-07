@@ -1,53 +1,27 @@
-use stratus_metrics::MetricLabelValue;
-use stratus_metrics::ToMetricLabelValue;
 use stratus_metrics::dec_executor_workers_busy;
 use stratus_metrics::inc_executor_workers_busy;
-
-use crate::eth::executor::pool_admission::Lane;
-
-// -----------------------------------------------------------------------------
-// Executor pool lane metric labels
-// -----------------------------------------------------------------------------
-
-impl ToMetricLabelValue for Lane {
-    fn to_metric_label_value(&self) -> MetricLabelValue {
-        (*self).into()
-    }
-}
-
-impl From<Lane> for MetricLabelValue {
-    fn from(value: Lane) -> Self {
-        let label = match value {
-            Lane::CallPresent => "call_present",
-            Lane::CallPast => "call_past",
-            Lane::Inspector => "inspector",
-        };
-        Self::Some(label.to_owned())
-    }
-}
 
 // -----------------------------------------------------------------------------
 // Executor pool busy workers gauge
 // -----------------------------------------------------------------------------
 
-impl Lane {
-    /// Marks a worker of the given executor pool lane as busy by atomically incrementing the `executor_workers_busy` gauge.
-    /// Returns a guard that atomically decrements the gauge when dropped.
-    pub fn mark_executor_pool_busy(&self) -> BusyGuard {
-        inc_executor_workers_busy(1, *self);
-        BusyGuard(*self)
-    }
-
-    /// Marks a worker of the given executor pool lane as free by atomically decrementing the `executor_workers_busy` gauge.
-    fn mark_executor_pool_free(&self) {
-        dec_executor_workers_busy(1, *self);
-    }
+/// Marks a worker of the given executor pool lane as busy by atomically incrementing the `executor_workers_busy` gauge.
+/// Returns a guard that atomically decrements the gauge when dropped.
+pub fn mark_executor_pool_busy(lane_label: &'static str) -> BusyGuard {
+    inc_executor_workers_busy(1, lane_label);
+    BusyGuard(lane_label)
 }
 
-pub struct BusyGuard(Lane);
+/// Marks a worker of the given executor pool lane as free by atomically decrementing the `executor_workers_busy` gauge.
+fn mark_executor_pool_free(lane_label: &'static str) {
+    dec_executor_workers_busy(1, lane_label);
+}
+
+/// Guard that marks an executor pool worker of a lane as free when dropped.
+pub struct BusyGuard(&'static str);
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.0.mark_executor_pool_free();
+        mark_executor_pool_free(self.0);
     }
 }

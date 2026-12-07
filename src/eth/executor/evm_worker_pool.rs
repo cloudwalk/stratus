@@ -16,13 +16,13 @@ use crate::eth::executor::evm::RevmResultAndState;
 use crate::eth::executor::evm::types::CallExecutionInput;
 use crate::eth::executor::evm::types::EvmInput;
 use crate::eth::executor::evm::types::InspectorInput;
-use crate::eth::executor::pool_admission::Lane;
 use crate::eth::executor::pool_admission::PoolAdmission;
 use crate::eth::executor::pool_admission::PoolPermit;
 use crate::eth::storage::StratusStorage;
 use crate::eth::types::StratusError;
 use crate::eth::types::UnexpectedError;
 use crate::ext::spawn_thread;
+use crate::infra::metrics::mark_executor_pool_busy;
 use crate::infra::tracing::warn_task_tx_closed;
 
 /// Total capacity of the unified EVM pool task queue.
@@ -52,10 +52,6 @@ impl EvmWorkerPool {
             });
         }
 
-        // initialize the gauges so every lane series exists from startup
-        for lane in [Lane::CallPresent, Lane::CallPast, Lane::Inspector] {
-            metrics::set_executor_workers_busy(0, lane);
-        }
         metrics::set_executor_workers_total(pool_config.evm_workers as u64);
 
         Self { tx, admission }
@@ -133,7 +129,7 @@ impl QueuedTask {
     fn execute(self, evm: &mut Evm) -> anyhow::Result<(), StratusError> {
         let Self { span, permit, kind } = self;
         let _enter = span.enter();
-        let _busy = permit.lane().mark_executor_pool_busy();
+        let _busy = mark_executor_pool_busy(permit.lane_label());
 
         catch_unwind(AssertUnwindSafe(move || match kind {
             QueuedTaskKind::Call(task) => task.execute(evm),

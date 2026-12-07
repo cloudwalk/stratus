@@ -9,27 +9,20 @@ use crate::eth::types::StateError;
 use crate::eth::types::TargetState;
 use crate::utils::Semaphore;
 
-/// Lane of the unified EVM pool a task is admitted to: calls against present state, calls against
-/// past state and inspections are limited separately.
-#[derive(Clone, Copy)]
-pub(crate) enum Lane {
-    CallPresent,
-    CallPast,
-    Inspector,
-}
-
-/// Per-lane admission state, counting in-flight tasks admitted by both the relaxed and throttled paths.
-struct LaneGate {
-    lane: Lane,
+/// Admission gate of one pool lane (calls against present state, calls against past state,
+/// inspections), counting in-flight tasks admitted by both the relaxed and throttled paths.
+struct Gate {
+    label: &'static str,
     gate: Semaphore<i32>,
 }
 
-impl LaneGate {
-    fn new(lane: Lane, limit: usize) -> Self {
-        // initialize the gauge so the lane series exists from startup
-        metrics::set_executor_pool_inflight(0, lane);
+impl Gate {
+    fn new(label: &'static str, limit: usize) -> Self {
+        // initialize the gauges so the lane series exist from startup
+        metrics::set_executor_pool_inflight(0, label);
+        metrics::set_executor_workers_busy(0, label);
         Self {
-            lane,
+            label,
             gate: Semaphore::new(limit as i32),
         }
     }
@@ -37,33 +30,33 @@ impl LaneGate {
     /// Relaxed admission: increments the in-flight count without checking the limit.
     fn admit_relaxed(&self) {
         self.gate.admit_relaxed();
-        metrics::inc_executor_pool_inflight(1, self.lane);
+        metrics::inc_executor_pool_inflight(1, self.label);
     }
 
     /// Throttled admission: blocks until the lane's in-flight count drops below its limit.
     /// Returns an error when the application starts shutting down.
     fn admit_throttled(&self) -> Result<(), StateError> {
-        metrics::inc_executor_pool_waiting(1, self.lane);
+        metrics::inc_executor_pool_waiting(1, self.label);
         let admission = self.gate.acquire_slot();
-        metrics::dec_executor_pool_waiting(1, self.lane);
+        metrics::dec_executor_pool_waiting(1, self.label);
         admission?;
-        metrics::inc_executor_pool_inflight(1, self.lane);
+        metrics::inc_executor_pool_inflight(1, self.label);
         Ok(())
     }
 
     /// Releases an admission slot of the lane.
     fn release(&self) {
         self.gate.release_slot();
-        metrics::dec_executor_pool_inflight(1, self.lane);
+        metrics::dec_executor_pool_inflight(1, self.label);
     }
 }
 
 /// Admission control of the unified EVM pool: tasks of any lane are admitted immediately while the
 /// pool is below the busy threshold, and limited per lane above it.
 pub struct PoolAdmission {
-    call_present: Arc<LaneGate>,
-    call_past: Arc<LaneGate>,
-    inspector: Arc<LaneGate>,
+    call_present: Arc<Gate>,
+    call_past: Arc<Gate>,
+    inspector: Arc<Gate>,
     inflight_total: AtomicUsize,
     relaxed_limit: usize,
 }
@@ -71,55 +64,47 @@ pub struct PoolAdmission {
 impl PoolAdmission {
     pub fn new(config: PoolConfig) -> Self {
         Self {
-            call_present: Arc::new(LaneGate::new(Lane::CallPresent, config.call_present_limit())),
-            call_past: Arc::new(LaneGate::new(Lane::CallPast, config.call_past_limit)),
-            inspector: Arc::new(LaneGate::new(Lane::Inspector, config.inspector_limit)),
+            call_present: Arc::new(Gate::new("call_present", config.call_present_limit())),
+            call_past: Arc::new(Gate::new("call_past", config.call_past_limit)),
+            inspector: Arc::new(Gate::new("inspector", config.inspector_limit)),
             inflight_total: AtomicUsize::new(0),
             relaxed_limit: config.relaxed_limit(),
         }
     }
 
-    fn gate(&self, lane: Lane) -> &Arc<LaneGate> {
-        match lane {
-            Lane::CallPresent => &self.call_present,
-            Lane::CallPast => &self.call_past,
-            Lane::Inspector => &self.inspector,
-        }
-    }
-
-    /// Admits a call task to the lane of the state it targets: immediately while the pool is below
+    /// Admits a call task to the gate of the state it targets: immediately while the pool is below
     /// the busy threshold (even above the lane's limit), blocking on the lane's limit otherwise.
     /// Returns an error on shutdown.
     pub fn acquire(self: &Arc<Self>, target_state: TargetState) -> Result<PoolPermit, StateError> {
-        let lane = match target_state {
-            TargetState::Pending | TargetState::Latest | TargetState::LatestPinned(_) => Lane::CallPresent,
-            TargetState::Past(_) => Lane::CallPast,
+        let gate = match target_state {
+            TargetState::Pending | TargetState::Latest | TargetState::LatestPinned(_) => &self.call_present,
+            TargetState::Past(_) => &self.call_past,
         };
-        self.acquire_lane(lane)
+        self.acquire_gate(gate)
     }
 
     /// Admits an inspection task; see [`PoolAdmission::acquire`].
     pub fn acquire_inspect(self: &Arc<Self>) -> Result<PoolPermit, StateError> {
-        self.acquire_lane(Lane::Inspector)
+        self.acquire_gate(&self.inspector)
     }
 
-    fn acquire_lane(self: &Arc<Self>, lane: Lane) -> Result<PoolPermit, StateError> {
+    fn acquire_gate(self: &Arc<Self>, gate: &Arc<Gate>) -> Result<PoolPermit, StateError> {
         if self.inflight_total.load(Ordering::Relaxed) < self.relaxed_limit {
-            metrics::inc_executor_pool_relaxed_admissions(lane);
-            self.gate(lane).admit_relaxed();
+            metrics::inc_executor_pool_relaxed_admissions(gate.label);
+            gate.admit_relaxed();
         } else {
-            self.gate(lane).admit_throttled()?;
+            gate.admit_throttled()?;
         }
         self.inflight_total.fetch_add(1, Ordering::Relaxed);
         Ok(PoolPermit {
             admission: Arc::clone(self),
-            lane,
+            gate: Arc::clone(gate),
         })
     }
 
     /// Releases a slot taken by [`PoolAdmission::acquire`].
-    fn release(&self, lane: Lane) {
-        self.gate(lane).release();
+    fn release(&self, gate: &Gate) {
+        gate.release();
         self.inflight_total.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -127,19 +112,19 @@ impl PoolAdmission {
 /// Admission slot of a task in the unified EVM pool, released on drop.
 pub struct PoolPermit {
     admission: Arc<PoolAdmission>,
-    lane: Lane,
+    gate: Arc<Gate>,
 }
 
 impl PoolPermit {
-    /// Lane of the pool the task holding the permit was admitted to.
-    pub(crate) fn lane(&self) -> Lane {
-        self.lane
+    /// Metric label of the pool lane the task holding the permit was admitted to.
+    pub(crate) fn lane_label(&self) -> &'static str {
+        self.gate.label
     }
 }
 
 impl Drop for PoolPermit {
     fn drop(&mut self) {
-        self.admission.release(self.lane);
+        self.admission.release(&self.gate);
     }
 }
 

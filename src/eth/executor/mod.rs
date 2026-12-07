@@ -1,7 +1,7 @@
 mod config;
 mod evm;
 mod evm_worker_pool;
-pub(crate) mod pool_admission;
+mod pool_admission;
 mod transaction_worker;
 pub mod types;
 
