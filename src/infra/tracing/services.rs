@@ -368,12 +368,6 @@ pub fn new_cid() -> String {
     nanoid::nanoid!(8, &ALPHABET)
 }
 
-/// Emits an info message that a task was spawned to backgroud.
-#[track_caller]
-pub fn info_task_spawn(name: &str) {
-    tracing::info!(parent: None, %name, "spawning task");
-}
-
 /// Emits an warning that a task is exiting because it received a cancenllation signal.
 ///
 /// Returns the formatted tracing message.

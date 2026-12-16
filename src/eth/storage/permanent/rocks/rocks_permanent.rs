@@ -37,8 +37,6 @@ use crate::eth::types::SlotValue;
 use crate::eth::types::TransactionMined;
 #[cfg(feature = "dev")]
 use crate::eth::types::Wei;
-#[cfg(feature = "metrics")]
-use crate::ext::spawn;
 
 #[derive(Debug)]
 pub struct RocksPermanentStorage {
@@ -82,10 +80,7 @@ impl RocksPermanentStorage {
         #[cfg(feature = "metrics")]
         let cf_size_metrics_collector = cf_size_metrics_interval.map(|interval| {
             tracing::info!("starting column family size metrics collector with interval {:?}", interval);
-            spawn(
-                "rocks::cf_size_metrics_collector",
-                Self::start_cf_size_metrics_collector(Arc::clone(&state), interval),
-            )
+            tokio::task::spawn(Self::start_cf_size_metrics_collector(Arc::clone(&state), interval))
         });
 
         Ok(Self {

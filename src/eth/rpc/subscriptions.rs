@@ -29,7 +29,6 @@ use crate::eth::types::UnixTimeNow;
 use crate::ext::DisplayExt;
 use crate::ext::SleepReason;
 use crate::ext::not;
-use crate::ext::spawn;
 use crate::ext::traced_sleep;
 use crate::if_else;
 use crate::infra::tracing::warn_task_rx_closed;
@@ -71,8 +70,7 @@ impl RpcSubscriptions {
 
     /// Spawns a new task to clean up closed subscriptions from time to time.
     fn spawn_subscriptions_cleaner(subs: Arc<RpcSubscriptionsConnected>) -> JoinHandle<anyhow::Result<()>> {
-        const TASK_NAME: &str = "rpc::sub::cleaner";
-        spawn(TASK_NAME, async move {
+        tokio::task::spawn(async move {
             loop {
                 // store here which subscriptions were cleaned to later log them
                 let mut pending_txs_subs_cleaned = Vec::<RpcClientApp>::new();
@@ -149,7 +147,7 @@ impl RpcSubscriptions {
     /// Spawns a new task that notifies subscribers about new executed transactions.
     fn spawn_new_pending_txs_notifier(subs: Arc<RpcSubscriptionsConnected>, mut rx_tx_hash: broadcast::Receiver<Hash>) -> JoinHandle<anyhow::Result<()>> {
         const TASK_NAME: &str = "rpc::sub::newPendingTransactions";
-        spawn(TASK_NAME, async move {
+        tokio::task::spawn(async move {
             loop {
                 let tx_hash = match rx_tx_hash.recv().await {
                     Ok(tx) => tx,
@@ -175,12 +173,6 @@ impl RpcSubscriptions {
                     for (client_type, count) in client_type_counts.iter() {
                         client_summary.push(format!("{client_type}: {count}"));
                     }
-
-                    tracing::info!(
-                        tx_hash = ?tx_hash,
-                        clients = ?client_summary.join(", "),
-                        "notifying subscribers about new pending transaction"
-                    );
                 }
                 let value = serde_json::value::RawValue::from_string(serde_json::to_string(&tx_hash)?)?;
                 Self::notify(subscribers, value);
@@ -193,7 +185,7 @@ impl RpcSubscriptions {
     /// Spawns a new task that notifies subscribers about new created blocks.
     fn spawn_new_heads_notifier(subs: Arc<RpcSubscriptionsConnected>, mut rx_block: broadcast::Receiver<BlockHeader>) -> JoinHandle<anyhow::Result<()>> {
         const TASK_NAME: &str = "rpc::sub::newHeads";
-        spawn(TASK_NAME, async move {
+        tokio::task::spawn(async move {
             loop {
                 let block_header = match rx_block.recv().await {
                     Ok(block) => block,
@@ -219,13 +211,6 @@ impl RpcSubscriptions {
                     for (client_type, count) in client_type_counts.iter() {
                         client_summary.push(format!("{client_type}: {count}"));
                     }
-
-                    tracing::info!(
-                        block_number = ?block_header.number,
-                        block_hash = ?block_header.hash,
-                        clients = ?client_summary.join(", "),
-                        "notifying subscribers about new block"
-                    );
                 }
 
                 Self::notify(subscribers, block_header);
@@ -238,7 +223,7 @@ impl RpcSubscriptions {
     /// Spawns a new task that notifies subscribers about new transactions logs.
     fn spawn_logs_notifier(subs: Arc<RpcSubscriptionsConnected>, mut rx_log_mined: broadcast::Receiver<LogMessage>) -> JoinHandle<anyhow::Result<()>> {
         const TASK_NAME: &str = "rpc::sub::logs";
-        spawn(TASK_NAME, async move {
+        tokio::task::spawn(async move {
             loop {
                 let log = match rx_log_mined.recv().await {
                     Ok(log) => log,
@@ -268,13 +253,6 @@ impl RpcSubscriptions {
                     for (client_type, count) in client_type_counts.iter() {
                         client_summary.push(format!("{client_type}: {count}"));
                     }
-
-                    tracing::info!(
-                        log_block_number = ?log.block_number,
-                        log_tx_hash = ?log.transaction_hash,
-                        clients = ?client_summary.join(", "),
-                        "notifying subscribers about new logs"
-                    );
                 }
 
                 Self::notify(matching_subscribers, log);
@@ -316,7 +294,7 @@ impl RpcSubscriptions {
             // send
             let sink = Arc::clone(&sub.sink);
             let msg_clone = msg.clone();
-            spawn("rpc::sub::notify", async move {
+            tokio::task::spawn(async move {
                 if let Err(e) = sink.send_timeout(msg_clone, NOTIFICATION_TIMEOUT).await {
                     match e {
                         jsonrpsee::SendTimeoutError::Timeout(msg) => tracing::error!(reason = ?msg, "failed to send subscription notification"),
