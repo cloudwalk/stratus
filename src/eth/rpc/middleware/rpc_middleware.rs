@@ -225,13 +225,21 @@ impl RpcServiceT for RpcMiddleware {
                 tx.record_span(s);
             }
         });
+
+        let tx_ref = tracing_identifiers.as_ref();
+        let multicall_ref = tx_ref.and_then(|tx| tx.multicall.as_ref());
+
+        tracing::info!(
+            rpc_params = %request_params_str,
+            rpc_tx_multicall_subcalls = %multicall_ref.map(|multicall| to_json_string(&multicall.logged_subcalls())).or_empty(),
+            is_admin = %is_admin,
+            "rpc request"
+        );
+
         // make span available to rpc-server
         drop(middleware_enter);
         request.extensions_mut().insert(span);
         let future_response: BoxFuture<'a, MethodResponse> = Box::pin(self.service.call(request));
-
-        let tx_ref = tracing_identifiers.as_ref();
-        let multicall_ref = tx_ref.and_then(|tx| tx.multicall.as_ref());
 
         // track metrics
         #[cfg(feature = "metrics")]
@@ -245,13 +253,6 @@ impl RpcServiceT for RpcMiddleware {
                 multicall.record_rpc_requests_started(&client, &method, request_type);
             }
         }
-
-        tracing::info!(
-            rpc_params = %request_params_str,
-            rpc_tx_multicall_subcalls = %multicall_ref.map(|multicall| to_json_string(&multicall.logged_subcalls())).or_empty(),
-            is_admin = %is_admin,
-            "rpc request"
-        );
 
         RpcResponse {
             client,
