@@ -75,7 +75,6 @@ use crate::eth::rpc::RpcMiddleware;
 use crate::eth::rpc::RpcServerConfig;
 use crate::eth::rpc::RpcSubscriptions;
 use crate::eth::rpc::exporter::ExporterRuntime;
-use crate::eth::rpc::middleware::TransactionTracingIdentifiers;
 use crate::eth::rpc::middleware::decode_input_arguments;
 use crate::eth::rpc::next_rpc_param;
 use crate::eth::rpc::next_rpc_param_or_default;
@@ -109,7 +108,6 @@ use crate::ext::InfallibleExt;
 use crate::ext::WatchReceiverExt;
 use crate::ext::not;
 use crate::ext::parse_duration;
-use crate::ext::spawn;
 use crate::ext::to_json_string;
 use crate::ext::to_json_value;
 use crate::infra::build_info;
@@ -166,8 +164,8 @@ impl Server {
         let (server, subscriptions) = self._serve().await?;
 
         let shutdown = CancellationToken::new();
-        let health_worker = spawn("rpc::health-worker", Arc::clone(self).health_worker(shutdown.clone()));
-        let serve_task = spawn("rpc-server", Arc::clone(self).serve(server, subscriptions, shutdown.clone()));
+        let health_worker = tokio::task::spawn(Arc::clone(self).health_worker(shutdown.clone()));
+        let serve_task = tokio::task::spawn(Arc::clone(self).serve(server, subscriptions, shutdown.clone()));
         Ok(RpcServerHandle {
             shutdown,
             serve_task,
@@ -978,15 +976,10 @@ pub(crate) fn stratus_get_block_with_changes(params: Params<'_>, ctx: Arc<RpcCon
     let (sequence, filter) = next_rpc_param::<BlockFilter>(params.sequence())?;
     let pagination = pagination::parse_request(sequence)?;
 
-    // track
-    tracing::info!(%filter, "reading block and changes");
-
     let Some(block) = ctx.server.storage.read_block_with_changes(filter)? else {
         tracing::info!(%filter, "block not found");
         return Ok(to_raw_value(&JsonValue::Null).expect_infallible());
     };
-
-    tracing::info!(%filter, "block with changes found");
 
     pagination::respond(json!(block), pagination, ctx.server.rpc_config.rpc_max_response_size_bytes)
 }
@@ -1039,7 +1032,6 @@ pub(crate) fn eth_get_block_by_number(params: Params<'_>, ctx: Arc<RpcContext>, 
 fn eth_get_block_by_selector(filter: BlockFilter, full_transactions: bool, ctx: Arc<RpcContext>) -> Result<JsonValue, StratusError> {
     // track
     Span::with(|s| s.rec_str("filter", &filter));
-    tracing::info!(%filter, %full_transactions, "reading block");
 
     // execute
     let block = ctx.server.storage.read_block(filter)?;
@@ -1050,14 +1042,8 @@ fn eth_get_block_by_selector(filter: BlockFilter, full_transactions: bool, ctx: 
         }
     });
     match (block, full_transactions) {
-        (Some(block), true) => {
-            tracing::info!(%filter, "block with full transactions found");
-            Ok(block.to_json_rpc_with_full_transactions())
-        }
-        (Some(block), false) => {
-            tracing::info!(%filter, "block with only hashes found");
-            Ok(block.to_json_rpc_with_transactions_hashes())
-        }
+        (Some(block), true) => Ok(block.to_json_rpc_with_full_transactions()),
+        (Some(block), false) => Ok(block.to_json_rpc_with_transactions_hashes()),
         (None, _) => {
             tracing::info!(%filter, "block not found");
             Ok(JsonValue::Null)
@@ -1104,7 +1090,6 @@ pub(crate) fn eth_get_transaction_by_hash(params: Params<'_>, ctx: Arc<RpcContex
 
     // track
     Span::with(|s| s.rec_str("tx_hash", &tx_hash));
-    tracing::info!(%tx_hash, "reading transaction");
 
     // execute
     let tx = ctx.server.storage.read_transaction(tx_hash)?;
@@ -1130,7 +1115,6 @@ fn rpc_get_transaction_receipt(params: Params<'_>, ctx: Arc<RpcContext>) -> Resu
 
     // track
     Span::with(|s| s.rec_str("tx_hash", &tx_hash));
-    tracing::info!("reading transaction receipt");
 
     // execute
     let tx = ctx.server.storage.read_transaction(tx_hash)?;
@@ -1188,7 +1172,6 @@ pub(crate) fn eth_estimate_gas(params: Params<'_>, ctx: Arc<RpcContext>, ext: Ex
         s.rec_opt("tx_from", &call.from);
         s.rec_opt("tx_to", &call.to);
     });
-    tracing::info!("executing eth_estimateGas");
 
     // execute
     if let Some(to_address) = call.to
@@ -1206,7 +1189,6 @@ pub(crate) fn eth_estimate_gas(params: Params<'_>, ctx: Arc<RpcContext>, ext: Ex
     {
         // result is success
         Ok(result) if result.success => {
-            tracing::info!(tx_output = %result.output, "executed eth_estimateGas with success");
             let overestimated_gas = (result.gas_used.as_u64()) as f64 * 1.1;
             Ok(hex_num(U256::from(overestimated_gas as u64)))
         }
@@ -1236,7 +1218,6 @@ fn rpc_call(params: Params<'_>, ctx: Arc<RpcContext>) -> Result<CallExecutionOut
         s.rec_opt("tx_to", &call.to);
         s.rec_str("filter", &filter);
     });
-    tracing::info!(%filter, "executing eth_call");
 
     // execute
     let target_state = ctx.server.storage.translate_to_pinned_target_state(filter)?;
@@ -1257,10 +1238,7 @@ pub(crate) fn eth_call(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions
 
     match rpc_call(params, ctx) {
         // result is success
-        Ok(result) if result.is_success() => {
-            tracing::info!(tx_output = %result.output, "executed eth_call with success");
-            Ok(hex_data(result.output))
-        }
+        Ok(result) if result.is_success() => Ok(hex_data(result.output)),
         // result is failure
         Ok(result) => {
             tracing::warn!(tx_output = %result.output, "executed eth_call with failure");
@@ -1362,21 +1340,11 @@ pub(crate) fn stratus_access_list(params: Params<'_>, ctx: Arc<RpcContext>, ext:
 }
 
 async fn send_raw_transaction_core(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extensions, with_receipt: bool) -> Result<JsonValue, StratusError> {
-    let middleware_enter = ext.enter_middleware_span();
     let (params, data) = next_rpc_param::<Bytes>(params.sequence())?;
     let (_, access_list) = next_rpc_param_or_default::<Option<AccessListOutput>>(params)?;
-    let input = parse_rpc_rlp::<TransactionInput>(&data)?;
-    let tracing_identifiers = TransactionTracingIdentifiers::from_transaction_input(&input).ok();
-
-    Span::with(|s| {
-        if let Some(ref tx) = tracing_identifiers {
-            tx.record_span(s);
-        }
-    });
-    drop(middleware_enter);
 
     let span = ext.get::<Span>().cloned().unwrap_or_else(Span::none);
-    let prepared_handle = tokio::task::spawn_blocking(move || _prepare_eth_send_raw_transaction(input, data, access_list, ctx, ext, with_receipt));
+    let prepared_handle = tokio::task::spawn_blocking(move || _prepare_eth_send_raw_transaction(data, access_list, ctx, ext, with_receipt));
     async move {
         match prepared_handle.await {
             Ok(Ok(PreparedRawTransaction::Complete(result))) => result,
@@ -1421,34 +1389,18 @@ enum PreparedRawTransaction {
 }
 
 fn _prepare_eth_send_raw_transaction(
-    tx: TransactionInput,
     data: Bytes,
     access_list: Option<AccessListOutput>,
     ctx: Arc<RpcContext>,
     ext: Extensions,
     with_receipt: bool,
 ) -> Result<PreparedRawTransaction, StratusError> {
+    let tx = parse_rpc_rlp::<TransactionInput>(&data)?;
+
     // enter span
     let _middleware_enter = ext.enter_middleware_span();
-    let _method_enter = info_span!(
-        "rpc::eth_sendRawTransaction",
-        with_receipt,
-        tx_hash = field::Empty,
-        tx_from = field::Empty,
-        tx_to = field::Empty,
-        tx_nonce = field::Empty
-    )
-    .entered();
 
     let tx_hash = tx.transaction_info.hash;
-
-    // track
-    Span::with(|s| {
-        s.rec_str("tx_hash", &tx_hash);
-        s.rec_str("tx_from", &tx.signer());
-        s.rec_opt("tx_to", &tx.execution_info.to);
-        s.rec_str("tx_nonce", &tx.execution_info.nonce);
-    });
 
     if not(GlobalState::is_transactions_enabled()) {
         tracing::warn!(%tx_hash, "failed to execute eth_sendRawTransaction because transactions are disabled");
@@ -1550,7 +1502,6 @@ pub(crate) fn eth_get_logs(params: Params<'_>, ctx: Arc<RpcContext>, ext: Extens
         s.rec_str("filter_range", &blocks_in_range);
         s.rec_str("filter_event", &event_name);
     });
-    tracing::info!(?filter, filter_event = %event_name, "reading logs");
 
     // check range
     if blocks_in_range > MAX_BLOCK_RANGE || blocks_in_range == 0 {
@@ -1588,7 +1539,6 @@ pub(crate) fn eth_get_transaction_count(params: Params<'_>, ctx: Arc<RpcContext>
         s.rec_str("address", &address);
         s.rec_str("address", &filter);
     });
-    tracing::info!(%address, %filter, "reading account nonce");
 
     let target_state = ctx.server.storage.translate_to_target_state(filter)?;
     let (account, _) = ctx.server.storage.read_account(address, target_state)?;
@@ -1609,7 +1559,6 @@ pub(crate) fn eth_get_balance(params: Params<'_>, ctx: Arc<RpcContext>, ext: Ext
         s.rec_str("address", &address);
         s.rec_str("filter", &filter);
     });
-    tracing::info!(%address, %filter, "reading account native balance");
 
     // execute
     let target_state = ctx.server.storage.translate_to_target_state(filter)?;

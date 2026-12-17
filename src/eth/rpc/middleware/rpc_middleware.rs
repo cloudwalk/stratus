@@ -38,7 +38,9 @@ use crate::eth::rpc::RpcMethod;
 use crate::eth::rpc::middleware::multicall::MulticallInfo;
 use crate::eth::rpc::next_rpc_param;
 use crate::eth::rpc::parser::RpcExtensionsExt;
+use crate::eth::rpc::parser::parse_rpc_rlp;
 use crate::eth::types::Address;
+use crate::eth::types::Bytes;
 use crate::eth::types::CallInput;
 use crate::eth::types::Hash;
 use crate::eth::types::Nonce;
@@ -211,6 +213,8 @@ impl RpcServiceT for RpcMiddleware {
         });
 
         let tracing_identifiers = match rpc_method {
+            Some(RpcMethod::EthSendRawTransaction | RpcMethod::StratusSendRawTransactionAndGetReceipt) =>
+                TransactionTracingIdentifiers::from_transaction_input(request.params()).ok(),
             Some(RpcMethod::EthCall | RpcMethod::EthEstimateGas) => TransactionTracingIdentifiers::from_call(request.params()).ok(),
             Some(RpcMethod::EthGetTransactionByHash | RpcMethod::EthGetTransactionReceipt) =>
                 TransactionTracingIdentifiers::from_transaction_query(request.params()).ok(),
@@ -221,13 +225,21 @@ impl RpcServiceT for RpcMiddleware {
                 tx.record_span(s);
             }
         });
+
+        let tx_ref = tracing_identifiers.as_ref();
+        let multicall_ref = tx_ref.and_then(|tx| tx.multicall.as_ref());
+
+        tracing::info!(
+            rpc_params = %request_params_str,
+            rpc_tx_multicall_subcalls = %multicall_ref.map(|multicall| to_json_string(&multicall.logged_subcalls())).or_empty(),
+            is_admin = %is_admin,
+            "rpc request"
+        );
+
         // make span available to rpc-server
         drop(middleware_enter);
         request.extensions_mut().insert(span);
         let future_response: BoxFuture<'a, MethodResponse> = Box::pin(self.service.call(request));
-
-        let tx_ref = tracing_identifiers.as_ref();
-        let multicall_ref = tx_ref.and_then(|tx| tx.multicall.as_ref());
 
         // track metrics
         #[cfg(feature = "metrics")]
@@ -241,23 +253,6 @@ impl RpcServiceT for RpcMiddleware {
                 multicall.record_rpc_requests_started(&client, &method, request_type);
             }
         }
-
-        tracing::info!(
-            rpc_client = %client,
-            rpc_id = %request_id,
-            rpc_method = %method,
-            rpc_params = %request_params_str,
-            rpc_tx_hash = %tx_ref.and_then(|tx| tx.hash).or_empty(),
-            rpc_tx_contract = %tx_ref.map(|tx| tx.contract).or_empty(),
-            rpc_tx_function = %tx_ref.map(|tx| tx.function).or_empty(),
-            rpc_tx_from = %tx_ref.and_then(|tx| tx.from).or_empty(),
-            rpc_tx_to = %tx_ref.and_then(|tx| tx.to).or_empty(),
-            rpc_tx_multicall_total = %multicall_ref.map(|multicall| multicall.total_subcalls).or_empty(),
-            rpc_tx_multicall_logged = %multicall_ref.map(|multicall| multicall.logged_subcalls_count()).or_empty(),
-            rpc_tx_multicall_subcalls = %multicall_ref.map(|multicall| to_json_string(&multicall.logged_subcalls())).or_empty(),
-            is_admin = %is_admin,
-            "rpc request"
-        );
 
         RpcResponse {
             client,
@@ -337,22 +332,8 @@ impl Future for RpcResponse<'_> {
             // only log rpc_result if log level is not info
             let rpc_result = if matches!(level, Level::INFO) { Default::default() } else { &response_result };
             let log_tracing_event = || {
-                let tx_ref = resp.tx.as_ref();
-                let multicall_ref = tx_ref.and_then(|tx| tx.multicall.as_ref());
-
                 event_with!(
                     level,
-                    rpc_client = %resp.client,
-                    rpc_id = %resp.id,
-                    rpc_method = %resp.method,
-                    rpc_tx_hash = %tx_ref.and_then(|tx| tx.hash).or_empty(),
-                    rpc_tx_contract = %tx_ref.map(|tx| tx.contract).or_empty(),
-                    rpc_tx_function = %tx_ref.map(|tx| tx.function).or_empty(),
-                    rpc_tx_from = %tx_ref.and_then(|tx| tx.from).or_empty(),
-                    rpc_tx_to = %tx_ref.and_then(|tx| tx.to).or_empty(),
-                    rpc_tx_multicall_total = %multicall_ref.map(|multicall| multicall.total_subcalls).or_empty(),
-                    rpc_tx_multicall_logged = %multicall_ref.map(|multicall| multicall.logged_subcalls_count()).or_empty(),
-                    rpc_tx_multicall_subcalls = %multicall_ref.map(|multicall| to_json_string(&multicall.logged_subcalls())).or_empty(),
                     %rpc_result,
                     rpc_success = %response_success,
                     duration_us = %elapsed.as_micros(),
@@ -423,12 +404,15 @@ pub struct TransactionTracingIdentifiers {
 
 impl TransactionTracingIdentifiers {
     /// eth_sendRawTransaction
-    pub fn from_transaction_input(input: &TransactionInput) -> anyhow::Result<Self> {
+    pub fn from_transaction_input(params: Params) -> anyhow::Result<Self> {
+        let (_, data) = next_rpc_param::<Bytes>(params.sequence())?;
+        let input = parse_rpc_rlp::<TransactionInput>(&data)?;
+
         Ok(Self {
             hash: Some(input.transaction_info.hash),
             contract: codegen::contract_name(&input.execution_info.to),
             function: codegen::function_sig(&input.execution_info.input),
-            from: input.execution_info.signer.address(),
+            from: Some(input.signer()),
             to: input.execution_info.to,
             nonce: Some(input.execution_info.nonce),
             multicall: MulticallInfo::decode_opt(input.execution_info.to, &input.execution_info.input),

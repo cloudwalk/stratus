@@ -30,7 +30,7 @@ impl ImporterWorker for ReplicationWorker {
 
     #[timed(import_online_mined_block)]
     async fn import(&self, (block, changes): Self::DataType) -> anyhow::Result<usize> {
-        tracing::info!(block_number = %block.number(), "received block with changes");
+        tracing::debug!(block_number = %block.number(), "received block with changes");
 
         let block_tx_len = block.transactions.len();
 
