@@ -179,17 +179,20 @@ impl GenesisConfig {
     }
 
     /// Creates a genesis block from the genesis configuration.
+    #[cfg(feature = "dev")]
     pub fn to_genesis_block(&self) -> Result<crate::eth::types::Block> {
         use std::str::FromStr;
 
         use alloy_primitives::hex;
+        use indexmap::IndexMap;
 
         use crate::eth::types::Block;
-        use crate::eth::types::BlockHeader;
+        use crate::eth::types::BlockInfo;
         use crate::eth::types::BlockNumber;
         use crate::eth::types::Bytes;
         use crate::eth::types::Gas;
         use crate::eth::types::Hash;
+        use crate::eth::types::PendingBlock;
         use crate::eth::types::UnixTime;
         // Parse timestamp
         let timestamp_str = self.timestamp.trim_start_matches("0x");
@@ -277,27 +280,28 @@ impl GenesisConfig {
             self.difficulty.parse::<u64>().unwrap_or(0)
         };
 
-        // Create a basic header
-        let mut header = BlockHeader::new(BlockNumber::ZERO, UnixTime::from(timestamp));
+        // Create the genesis block
+        let pending_block = PendingBlock {
+            header: BlockInfo {
+                number: BlockNumber::ZERO,
+                timestamp: UnixTime::from(timestamp).into(),
+            },
+            parent_hash,
+            transactions: IndexMap::new(),
+        };
+        let mut block = Block::from(pending_block);
 
         // Update with genesis.json values
-        header.gas_limit = Gas::from(gas_limit);
-        header.gas_used = Gas::from(gas_used);
-        header.miner = miner;
-        header.author = miner;
-        header.extra_data = extra_data;
-        header.parent_hash = parent_hash;
-        header.difficulty = difficulty.into();
+        block.header.gas_limit = Gas::from(gas_limit);
+        block.header.gas_used = Gas::from(gas_used);
+        block.header.miner = miner;
+        block.header.author = miner;
+        block.header.extra_data = extra_data;
+        block.header.difficulty = difficulty.into();
 
         // For nonce, we need to convert to B64 first
         let nonce_b64 = B64::from_slice(&nonce_bytes);
-        header.nonce = nonce_b64.into();
-
-        // Create the block
-        let block = Block {
-            header,
-            transactions: Vec::new(),
-        };
+        block.header.nonce = nonce_b64.into();
 
         Ok(block)
     }

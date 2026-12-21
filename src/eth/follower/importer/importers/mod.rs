@@ -39,6 +39,10 @@ pub fn reexecute_imported_transactions<'a>(
     })
 }
 
+fn block_hash_matches(mined_block: &Block, imported_block: &Block) -> bool {
+    mined_block.hash() == imported_block.hash() || imported_block.hash() == imported_block.number().hash()
+}
+
 pub trait ImportData {
     fn block_number(&self) -> BlockNumber;
 }

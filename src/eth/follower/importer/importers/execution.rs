@@ -6,6 +6,7 @@ use crate::GlobalState;
 use crate::eth::executor::Executor;
 use crate::eth::follower::importer::importers::ImportData;
 use crate::eth::follower::importer::importers::ImporterWorker;
+use crate::eth::follower::importer::importers::block_hash_matches;
 use crate::eth::follower::importer::importers::reexecute_imported_transactions;
 use crate::eth::follower::importer::send_block_to_kafka;
 use crate::eth::miner::Miner;
@@ -78,7 +79,7 @@ impl ImporterWorker for ReexecutionWorker {
 /// historical blocks written by older binaries may carry scan-derived values for those fields,
 /// and they are not consumed downstream.
 fn compare_with_imported(mined_block: &Block, imported: &Block) -> anyhow::Result<()> {
-    if mined_block.number() != imported.number() || mined_block.header.timestamp != imported.header.timestamp || mined_block.hash() != imported.hash() {
+    if mined_block.number() != imported.number() || mined_block.header.timestamp != imported.header.timestamp || !block_hash_matches(mined_block, imported) {
         return log_and_err!(format!(
             "mismatching block info | mined number={} timestamp={} hash={} imported number={} timestamp={} hash={}",
             mined_block.number(),

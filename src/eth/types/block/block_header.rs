@@ -3,7 +3,6 @@ use alloy_consensus::constants::EMPTY_ROOT_HASH;
 use alloy_primitives::B64;
 use alloy_primitives::B256;
 use alloy_primitives::FixedBytes;
-use alloy_primitives::Keccak256;
 use alloy_primitives::U256;
 use alloy_rpc_types_eth::Block as AlloyBlock;
 use alloy_rpc_types_eth::BlockTransactions;
@@ -224,26 +223,40 @@ mod tests {
     use crate::eth::types::BlockHeader;
     use crate::eth::types::BlockNumber;
     use crate::eth::types::Hash;
+    use crate::eth::types::Size;
     use crate::eth::types::UnixTime;
 
     #[test]
-    fn block_header_hash_calculation() {
-        let header = BlockHeader::new(BlockNumber::ZERO, UnixTime::from(1234567890));
-        assert_eq!(header.hash.to_string(), "0x011b4d03dd8c01f1049143cf9c4c817e4b167f1d1b83e5c6f0f10d89ba1e7bce");
+    fn block_header_hash() {
+        let hash = Hash::new([1; 32]);
+        let header = BlockHeader::new(BlockNumber::ZERO, hash, Hash::ZERO, Hash::ZERO, UnixTime::from(1234567890), Size::default());
+        assert_eq!(header.hash, hash);
     }
 
     #[test]
     fn block_header_parent_hash() {
-        let header = BlockHeader::new(BlockNumber::ONE, UnixTime::from(1234567891));
-        assert_eq!(
-            header.parent_hash.to_string(),
-            "0x011b4d03dd8c01f1049143cf9c4c817e4b167f1d1b83e5c6f0f10d89ba1e7bce"
+        let parent_hash = Hash::new([1; 32]);
+        let header = BlockHeader::new(
+            BlockNumber::ONE,
+            Hash::ZERO,
+            parent_hash,
+            Hash::ZERO,
+            UnixTime::from(1234567891),
+            Size::default(),
         );
+        assert_eq!(header.parent_hash, parent_hash);
     }
 
     #[test]
     fn block_header_genesis_parent_hash() {
-        let header = BlockHeader::new(BlockNumber::ZERO, UnixTime::from(1234567890));
+        let header = BlockHeader::new(
+            BlockNumber::ZERO,
+            Hash::ZERO,
+            Hash::ZERO,
+            Hash::ZERO,
+            UnixTime::from(1234567890),
+            Size::default(),
+        );
         assert_eq!(header.parent_hash, Hash::ZERO);
     }
 }

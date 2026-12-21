@@ -125,7 +125,11 @@ impl InmemoryTransactionTemporaryStorage {
             (finished_block, pending_block.state.clone())
         };
 
-        let next_state = InMemoryTemporaryStorageState::new(pending_block.block.header.number.next_block_number(), pending_block.block.compute_hash(), self.with_journal.load(Ordering::Relaxed));
+        let next_state = InMemoryTemporaryStorageState::new(
+            pending_block.block.header.number.next_block_number(),
+            pending_block.block.compute_hash(),
+            self.with_journal.load(Ordering::Relaxed),
+        );
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState>::upgrade(pending_block);
         let mut latest = self.latest_block.write();
@@ -164,7 +168,7 @@ impl InmemoryTransactionTemporaryStorage {
         let first_log_index: u64 = block.transactions.values().take(index).map(|tx| tx.logs().len() as u64).sum();
         Some(TransactionStage::Mined(TransactionMined::from_execution(
             execution.clone(),
-            block.header.number.hash(),
+            block.compute_hash(),
             (index as u64).into(),
             first_log_index.into(),
         )))
