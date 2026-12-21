@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use clap::Parser;
 use display_json::DebugAsJson;
-pub use temporary::compute_pending_block_number;
 
 use crate::eth::types::StratusError;
 

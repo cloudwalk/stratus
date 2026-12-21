@@ -47,9 +47,9 @@ pub struct InmemoryTransactionTemporaryStorage {
 }
 
 impl InmemoryTransactionTemporaryStorage {
-    pub fn new(block_number: BlockNumber) -> Self {
+    pub fn new(block_number: BlockNumber, parent_hash: Hash) -> Self {
         Self {
-            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, false)),
+            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, parent_hash, false)),
             latest_block: RwLock::new(None),
             with_journal: AtomicBool::new(false),
         }
@@ -125,7 +125,7 @@ impl InmemoryTransactionTemporaryStorage {
             (finished_block, pending_block.state.clone())
         };
 
-        let next_state = InMemoryTemporaryStorageState::new(pending_block.block.header.number.next_block_number(), self.with_journal.load(Ordering::Relaxed));
+        let next_state = InMemoryTemporaryStorageState::new(pending_block.block.header.number.next_block_number(), pending_block.block.compute_hash(), self.with_journal.load(Ordering::Relaxed));
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState>::upgrade(pending_block);
         let mut latest = self.latest_block.write();

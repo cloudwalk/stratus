@@ -1,3 +1,6 @@
+use alloy_primitives::B256;
+use alloy_primitives::Keccak256;
+use alloy_trie::root::ordered_trie_root;
 use display_json::DebugAsJson;
 use indexmap::IndexMap;
 
@@ -10,15 +13,16 @@ use crate::eth::types::Hash;
 #[derive(DebugAsJson, Clone, Default, serde::Serialize)]
 pub struct PendingBlock {
     pub header: BlockInfo,
-    // TODO: review why we use an indexmap here but not everywhere else
+    pub parent_hash: Hash,
     pub transactions: IndexMap<Hash, TransactionExecution>,
 }
 
 impl PendingBlock {
     /// Creates a new [`PendingBlock`] with the specified number.
-    pub fn new_at_now(number: BlockNumber) -> Self {
+    pub fn new_at_now(number: BlockNumber, parent_hash: Hash) -> Self {
         Self {
             header: BlockInfo::new_at_now(number),
+            parent_hash,
             transactions: IndexMap::new(),
         }
     }
@@ -26,5 +30,20 @@ impl PendingBlock {
     /// Adds a transaction execution to the block.
     pub fn push_transaction(&mut self, tx: TransactionExecution) {
         self.transactions.insert(tx.info.hash, tx);
+    }
+
+    pub fn tx_root(&self) -> Hash {
+        let txs_hashes = self.transactions.values().map(|tx| B256::from(tx.info.hash)).collect::<Vec<_>>();
+        ordered_trie_root(&txs_hashes).into()
+    }
+
+    pub fn compute_hash(&self) -> Hash {
+        let mut hasher = Keccak256::new();
+
+        hasher.update(self.header.number.as_u64().to_be_bytes());
+        hasher.update(self.header.timestamp.to_be_bytes());
+        hasher.update(self.tx_root());
+        hasher.update(self.parent_hash.as_ref());
+        hasher.finalize().into()
     }
 }

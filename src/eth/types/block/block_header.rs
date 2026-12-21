@@ -3,6 +3,7 @@ use alloy_consensus::constants::EMPTY_ROOT_HASH;
 use alloy_primitives::B64;
 use alloy_primitives::B256;
 use alloy_primitives::FixedBytes;
+use alloy_primitives::Keccak256;
 use alloy_primitives::U256;
 use alloy_rpc_types_eth::Block as AlloyBlock;
 use alloy_rpc_types_eth::BlockTransactions;
@@ -66,23 +67,23 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Creates a new block header with the given number.
-    pub fn new(number: BlockNumber, timestamp: UnixTime) -> Self {
+    pub fn new(number: BlockNumber, hash: Hash, parent_hash: Hash, transactions_root: Hash, timestamp: UnixTime, size: Size) -> Self {
         Self {
             number,
-            hash: number.hash(),
-            transactions_root: HASH_EMPTY_TRIE,
+            hash,
+            transactions_root,
             gas_used: Gas::ZERO,
             gas_limit: Gas::ZERO,
             bloom: LogsBloom::default(),
             timestamp,
-            parent_hash: number.prev().map(|n| n.hash()).unwrap_or(Hash::ZERO),
+            parent_hash,
             author: Address::default(),
             extra_data: Bytes::default(),
             miner: Address::default(),
             difficulty: Difficulty::default(),
             receipts_root: HASH_EMPTY_TRIE,
             uncle_hash: HASH_EMPTY_UNCLES,
-            size: Size::default(),
+            size,
             state_root: HASH_EMPTY_TRIE,
             total_difficulty: Difficulty::default(),
             nonce: MinerNonce::default(),

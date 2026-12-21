@@ -14,6 +14,7 @@ use crate::eth::follower::importer::fetchers::DataFetcher;
 use crate::eth::follower::importer::importers::blockchain_client::BlockAndReceiptsResponse;
 use crate::eth::types::Address;
 use crate::eth::types::Block;
+use crate::eth::types::BlockHeader;
 use crate::eth::types::BlockInfo;
 use crate::eth::types::BlockNumber;
 use crate::eth::types::Bytes;
@@ -33,6 +34,8 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
     let block_hash = block.hash();
     let block_gas_used = block.0.header.gas_used;
     let block_size = block.0.header.size;
+    let block_parent_hash = block.header.parent_hash.into();
+    let block_tx_root = block.header.transactions_root.into();
 
     let BlockTransactions::Full(mut transactions) = block.0.transactions else {
         bail!("expected full transactions, got hashes or uncle");
@@ -118,11 +121,18 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
         first_log_index += Index(logs_len);
     }
 
-    let mut block = Block::new(block_number, block_timestamp);
-    block.header.hash = block_hash;
-    block.header.size = Size::try_from(block_size.expect("stratus always serves the block size"))?;
+    let mut block = Block::new(
+        BlockHeader::new(
+            block_number,
+            block_hash,
+            block_parent_hash,
+            block_tx_root,
+            block_timestamp,
+            Size::try_from(block_size.expect("stratus always serves the block size"))?,
+        ),
+        transactions_mined,
+    );
     block.header.gas_used = Gas::from(block_gas_used);
-    block.transactions = transactions_mined;
 
     Ok(block)
 }
