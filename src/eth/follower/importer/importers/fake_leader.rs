@@ -10,7 +10,6 @@ use crate::eth::follower::importer::fetchers::DataFetcher;
 use crate::eth::follower::importer::fetchers::fake_leader::FakeLeaderFetcher;
 use crate::eth::follower::importer::importers::ImportData;
 use crate::eth::follower::importer::importers::ImporterWorker;
-use crate::eth::follower::importer::importers::block_hash_matches;
 use crate::eth::follower::importer::importers::reexecute_imported_transactions;
 use crate::eth::miner::Miner;
 use crate::eth::miner::miner::interval_miner::commit_retry;
@@ -64,7 +63,12 @@ impl ImporterWorker for FakeLeaderWorker {
             bail!("execution changes mismatch between leader and fake leader")
         }
 
-        if !blocks_match(&mined_block, &expected_block) {
+        let expected_block = if expected_block.hash() == expected_block.number().hash() {
+            normalize_legacy_block(&mined_block, &expected_block)
+        } else {
+            expected_block
+        };
+        if mined_block != expected_block {
             tracing::error!(?mined_block, ?expected_block, "block mismatch between leader and fake leader");
             bail!("block mismatch between leader and fake leader")
         }
@@ -74,25 +78,13 @@ impl ImporterWorker for FakeLeaderWorker {
     }
 }
 
-fn blocks_match(mined_block: &Block, imported_block: &Block) -> bool {
-    if mined_block == imported_block {
-        return true;
-    }
-    if !block_hash_matches(mined_block, imported_block) {
-        return false;
-    }
-
-    let legacy_parent_hash = imported_block.number().prev().map(|number| number.hash()).unwrap_or_default();
-    if imported_block.header.parent_hash != legacy_parent_hash || imported_block.transactions.iter().any(|tx| tx.mined_data.block_hash != imported_block.hash())
-    {
-        return false;
-    }
-
-    let mut imported_block = imported_block.clone();
-    imported_block.header.hash = mined_block.hash();
-    imported_block.header.parent_hash = mined_block.header.parent_hash;
-    for tx in &mut imported_block.transactions {
+fn normalize_legacy_block(mined_block: &Block, imported_block: &Block) -> Block {
+    let mut normalized = imported_block.clone();
+    normalized.header.hash = mined_block.hash();
+    normalized.header.parent_hash = mined_block.header.parent_hash;
+    normalized.header.bloom = mined_block.header.bloom;
+    for tx in &mut normalized.transactions {
         tx.mined_data.block_hash = mined_block.hash();
     }
-    mined_block == &imported_block
+    normalized
 }
