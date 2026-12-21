@@ -1537,7 +1537,7 @@ pub(crate) fn eth_get_transaction_count(params: Params<'_>, ctx: Arc<RpcContext>
     // track
     Span::with(|s| {
         s.rec_str("address", &address);
-        s.rec_str("address", &filter);
+        s.rec_str("filter", &filter);
     });
 
     let target_state = ctx.server.storage.translate_to_target_state(filter)?;
