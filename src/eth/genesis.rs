@@ -4,7 +4,6 @@ use std::io::BufReader;
 use std::path::Path;
 use std::str::FromStr;
 
-use alloy_primitives::B64;
 use alloy_primitives::FixedBytes;
 use alloy_primitives::U256;
 use alloy_primitives::hex;
@@ -183,6 +182,7 @@ impl GenesisConfig {
     pub fn to_genesis_block(&self) -> Result<crate::eth::types::Block> {
         use std::str::FromStr;
 
+        use alloy_primitives::B64;
         use alloy_primitives::hex;
         use indexmap::IndexMap;
 
@@ -194,6 +194,7 @@ impl GenesisConfig {
         use crate::eth::types::Hash;
         use crate::eth::types::PendingBlock;
         use crate::eth::types::UnixTime;
+
         // Parse timestamp
         let timestamp_str = self.timestamp.trim_start_matches("0x");
         let timestamp = if self.timestamp.starts_with("0x") {
