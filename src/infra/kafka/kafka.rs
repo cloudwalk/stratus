@@ -215,8 +215,6 @@ impl KafkaConnector {
         }
         let kafka_record = FutureRecord::to(&self.topic).payload(&payload).key(&key).headers(kafka_headers);
 
-        // publis and handle response
-        tracing::info!(%key, %payload, ?headers, "publishing kafka event");
         match self.producer.send_result(kafka_record) {
             Err((e, _)) => log_and_err!(reason = e, "failed to queue kafka event"),
             Ok(fut) => Ok(fut),

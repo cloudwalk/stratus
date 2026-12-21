@@ -28,7 +28,6 @@ use crate::eth::follower::importer::start_number_fetcher;
 use crate::eth::miner::Miner;
 use crate::eth::storage::StratusStorage;
 use crate::eth::types::BlockNumber;
-use crate::ext::spawn;
 use crate::infra::kafka::KafkaConnector;
 use crate::utils::DropTimer;
 
@@ -108,12 +107,12 @@ where
         let _timer = DropTimer::start("importer-online::run_importer_online");
 
         // Spawn common tasks: number fetcher
-        let number_fetcher_task = spawn("importer::number-fetcher", start_number_fetcher(Arc::clone(&chain), sync_interval));
+        let number_fetcher_task = tokio::task::spawn(start_number_fetcher(Arc::clone(&chain), sync_interval));
 
         let (backlog_tx, backlog_rx) = mpsc::channel(10_000);
-        let importer_task = spawn("importer::importer", self.importer.run(backlog_rx, stop_at_block));
+        let importer_task = tokio::task::spawn(self.importer.run(backlog_rx, stop_at_block));
 
-        let fetcher_task = spawn("importer::fetcher", self.fetcher.run(backlog_tx, resume_from));
+        let fetcher_task = tokio::task::spawn(self.fetcher.run(backlog_tx, resume_from));
 
         let results = try_join!(importer_task, fetcher_task, number_fetcher_task)?;
         results.0?;
