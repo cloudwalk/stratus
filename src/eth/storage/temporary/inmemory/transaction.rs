@@ -158,13 +158,6 @@ impl InmemoryTransactionTemporaryStorage {
         (finished_block, state)
     }
 
-    pub fn set_committed_block_hash(&self, block_hash: Hash) {
-        self.pending_block.write().block.parent_hash = block_hash;
-        if let Some((_, latest_hash)) = self.latest_block.write().as_mut() {
-            *latest_hash = block_hash;
-        }
-    }
-
     // i think this is used only for eth_transactionByHash and getTransactionReceipt so we dont really need to clone the entire execution
     pub fn read_transaction(&self, hash: Hash) -> Option<TransactionStage> {
         let pending = self.pending_block.read();

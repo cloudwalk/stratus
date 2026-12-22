@@ -82,10 +82,6 @@ impl InMemoryTemporaryStorage {
         self.transaction_storage.finish_pending_block(hash_override)
     }
 
-    pub fn set_committed_block_hash(&self, block_hash: Hash) {
-        self.transaction_storage.set_committed_block_hash(block_hash);
-    }
-
     #[timed(storage_read_transaction, labels(storage = label::TEMP, hit = result.is_some(), success = true))]
     pub fn read_transaction(&self, hash: Hash) -> Option<TransactionStage> {
         self.transaction_storage.read_transaction(hash)
