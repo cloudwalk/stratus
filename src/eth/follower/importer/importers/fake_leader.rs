@@ -10,11 +10,11 @@ use crate::eth::follower::importer::fetchers::DataFetcher;
 use crate::eth::follower::importer::fetchers::fake_leader::FakeLeaderFetcher;
 use crate::eth::follower::importer::importers::ImportData;
 use crate::eth::follower::importer::importers::ImporterWorker;
+use crate::eth::follower::importer::importers::normalize_block;
 use crate::eth::follower::importer::importers::reexecute_imported_transactions;
 use crate::eth::miner::Miner;
 use crate::eth::miner::miner::interval_miner::commit_retry;
 use crate::eth::storage::StratusStorage;
-use crate::eth::types::Block;
 use crate::eth::types::StratusError;
 
 pub struct FakeLeaderWorker {
@@ -64,10 +64,13 @@ impl ImporterWorker for FakeLeaderWorker {
         }
 
         let expected_block = if expected_block.hash() == expected_block.number().hash() {
-            normalize_legacy_block(&mined_block, &expected_block)
+            let mut normalized = expected_block;
+            normalize_block(&mut normalized, &mined_block.header);
+            normalized
         } else {
             expected_block
         };
+
         if mined_block != expected_block {
             tracing::error!(?mined_block, ?expected_block, "block mismatch between leader and fake leader");
             bail!("block mismatch between leader and fake leader")
@@ -76,15 +79,4 @@ impl ImporterWorker for FakeLeaderWorker {
         commit_retry(&self.miner, mined_block, changes, miner_guard);
         Ok(block_tx_len)
     }
-}
-
-fn normalize_legacy_block(mined_block: &Block, imported_block: &Block) -> Block {
-    let mut normalized = imported_block.clone();
-    normalized.header.hash = mined_block.hash();
-    normalized.header.parent_hash = mined_block.header.parent_hash;
-    normalized.header.bloom = mined_block.header.bloom;
-    for tx in &mut normalized.transactions {
-        tx.mined_data.block_hash = mined_block.hash();
-    }
-    normalized
 }
