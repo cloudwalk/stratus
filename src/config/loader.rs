@@ -270,6 +270,7 @@ fn toml_value_as_string(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::path::Path;
 
     use clap::CommandFactory;
     use clap::Parser;
@@ -416,6 +417,7 @@ mod tests {
             disable_sync_write = true
             cf_size_metrics_interval = "30s"
             file_descriptors_limit = 1024
+            {GENESIS_SECTION}
 
             [storage.permanent.cf_cache]
             accounts = 1000
@@ -427,8 +429,6 @@ mod tests {
             blocks_by_hash = 7000
             blocks_by_timestamp = 8000
             block_changes = 9000
-
-            {GENESIS_SECTION}
 
             [importer]
             external_rpc = "http://localhost:3000/"
@@ -455,7 +455,7 @@ mod tests {
         "#;
 
         #[cfg(feature = "dev")]
-        const GENESIS_SECTION: &str = "[storage.permanent.genesis]\n            path = \"config/genesis.local.json\"";
+        const GENESIS_SECTION: &str = "genesis_path = \"config/genesis.local.json\"";
         #[cfg(not(feature = "dev"))]
         const GENESIS_SECTION: &str = "";
 
@@ -624,6 +624,7 @@ mod tests {
             disable_sync_write = true
             cf_size_metrics_interval = "30s"
             file_descriptors_limit = 1024
+            {GENESIS_SECTION}
 
             [storage.permanent.cf_cache]
             accounts = 1000
@@ -635,8 +636,6 @@ mod tests {
             blocks_by_hash = 7000
             blocks_by_timestamp = 8000
             block_changes = 9000
-
-            {GENESIS_SECTION}
 
             [importer]
             external_rpc = "http://localhost:3000/"
@@ -663,7 +662,7 @@ mod tests {
         "#;
 
         #[cfg(feature = "dev")]
-        const GENESIS_SECTION: &str = "[storage.permanent.genesis]\n            path = \"config/genesis.local.json\"";
+        const GENESIS_SECTION: &str = "genesis_path = \"config/genesis.local.json\"";
         #[cfg(not(feature = "dev"))]
         const GENESIS_SECTION: &str = "";
 
@@ -709,10 +708,9 @@ mod tests {
         assert_eq!(config.storage.perm_storage.rocks_shutdown_timeout, std::time::Duration::from_secs(60));
         assert_eq!(config.storage.perm_storage.rocks_file_descriptors_limit, 1024);
         assert_eq!(config.storage.perm_storage.rocks_cf_cache.accounts, 1000);
-        #[cfg(feature = "dev")]
         assert_eq!(
-            config.storage.perm_storage.genesis_file.genesis_path.as_deref(),
-            Some("config/genesis.local.json")
+            config.storage.perm_storage.genesis_path.as_deref(),
+            Some(Path::new("config/genesis.local.json"))
         );
         let importer = config.importer.as_ref().unwrap();
         assert_eq!(importer.external_rpc.as_deref(), Some("http://localhost:3000/"));

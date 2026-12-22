@@ -9,8 +9,6 @@ use crate::eth::executor::State;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::executor::types::state::AccountOriginalsReader;
 use crate::eth::executor::types::state::Complete;
-#[cfg(feature = "dev")]
-use crate::eth::genesis::GenesisConfig;
 use crate::eth::miner::Miner;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::rpc::LogFilter;
@@ -46,8 +44,6 @@ use crate::eth::types::TransactionStage;
 use crate::eth::types::UnixTime;
 #[cfg(feature = "dev")]
 use crate::eth::types::Wei;
-#[cfg(feature = "dev")]
-use crate::eth::types::primitives::test_accounts;
 use crate::ext::not;
 use crate::infra::tracing::SpanExt;
 
@@ -97,12 +93,6 @@ impl StratusStorage {
             perm_config,
         };
 
-        // create genesis block and accounts if necessary
-        #[cfg(feature = "dev")]
-        if !this.has_genesis()? {
-            this.reset_to_genesis()?;
-        }
-
         Ok(this)
     }
 
@@ -111,11 +101,6 @@ impl StratusStorage {
         tracing::info!("shutting down storage");
         self.perm.shutdown().await;
         tracing::info!("storage shut down");
-    }
-
-    /// Returns whether the genesis block exists
-    pub fn has_genesis(&self) -> Result<bool, StorageError> {
-        self.perm.has_genesis()
     }
 
     /// Clears the storage cache.
@@ -506,91 +491,17 @@ impl StratusStorage {
         self.perm.reset()?;
 
         // Try to load genesis block from the genesis file or use default
-        let genesis_block = if let Some(genesis_path) = self.perm_config.genesis_file.missing_file() {
-            tracing::error!("genesis file not found at: {:?}", genesis_path);
-            Block::genesis()
-        } else if let Some(genesis_path) = self.perm_config.genesis_file.genesis_path.as_deref() {
-            match GenesisConfig::load_from_file(genesis_path) {
-                Ok(genesis_config) => match genesis_config.to_genesis_block() {
-                    Ok(block) => {
-                        tracing::info!("using genesis block from file: {:?}", genesis_path);
-                        block
-                    }
-                    Err(e) => {
-                        tracing::error!("failed to create genesis block from file: {:?}", e);
-                        Block::genesis()
-                    }
-                },
-                Err(e) => {
-                    tracing::error!("failed to load genesis file: {:?}", e);
-                    Block::genesis()
-                }
-            }
-        } else {
-            tracing::info!("using default genesis block");
-            Block::genesis()
-        };
+        let (genesis_block, genesis_state) = self
+            .perm_config
+            .genesis_block_and_state()
+            .map_err(|err| StorageError::Unexpected { msg: err.to_string() })?;
 
         // reset temp
         tracing::debug!(storage = %label::TEMP, "reseting temporary storage");
-        self.temp.reset(genesis_block.hash());
+        self.temp.reset(genesis_block.clone());
 
-        // Try to load genesis.json from the path specified in GenesisFileConfig
-        // or use default genesis configuration
-        let (genesis_accounts, genesis_slots) = if let Some(genesis_path) = self.perm_config.genesis_file.missing_file() {
-            tracing::error!("genesis file not found at: {:?}", genesis_path);
-            // Fallback to test accounts
-            (test_accounts(), vec![])
-        } else if let Some(genesis_path) = self.perm_config.genesis_file.genesis_path.as_deref() {
-            tracing::info!("found genesis file at: {:?}", genesis_path);
-            match GenesisConfig::load_from_file(genesis_path) {
-                Ok(genesis) => match genesis.to_stratus_accounts_and_slots() {
-                    Ok((accounts, slots)) => {
-                        tracing::info!("loaded {} accounts from genesis.json", accounts.len());
-                        if !slots.is_empty() {
-                            tracing::info!("loaded {} storage slots from genesis.json", slots.len());
-                        }
-                        (accounts, slots)
-                    }
-                    Err(e) => {
-                        tracing::error!("failed to convert genesis accounts: {:?}", e);
-                        // Fallback to test accounts
-                        (test_accounts(), vec![])
-                    }
-                },
-                Err(e) => {
-                    tracing::error!("failed to load genesis file: {:?}", e);
-                    // Fallback to test accounts
-                    (test_accounts(), vec![])
-                }
-            }
-        } else {
-            // No genesis path specified, use default genesis configuration
-            match GenesisConfig::default().to_stratus_accounts_and_slots() {
-                Ok((accounts, slots)) => {
-                    tracing::info!("using default genesis configuration with {} accounts", accounts.len());
-                    (accounts, slots)
-                }
-                Err(e) => {
-                    tracing::error!("failed to convert default genesis accounts: {:?}", e);
-                    // Fallback to test accounts
-                    (test_accounts(), vec![])
-                }
-            }
-        };
         // Save the genesis block
-        self.save_block(genesis_block, State::default())?;
-
-        // accounts
-        self.save_accounts(genesis_accounts)?;
-
-        // Save slots if any
-        if !genesis_slots.is_empty() {
-            tracing::info!("saving {} storage slots from genesis", genesis_slots.len());
-            for (address, slot) in genesis_slots {
-                self.perm.save_slot(address, slot)?;
-            }
-        }
+        self.save_block(genesis_block, genesis_state)?;
 
         // block number
         self.set_mined_block_number(BlockNumber::ZERO);
