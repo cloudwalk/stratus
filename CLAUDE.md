@@ -29,11 +29,8 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 - `RELEASE=1 just run` - Run optimized release version
 - `just stratus-test` - Run the leader node for tests (`COVERAGE=1` instruments the build)
 
-### Database & Storage
+### Storage
 
-- `just db-compile` or `just sqlx` - Compile SQLx queries offline
-- Database URL: `postgres://postgres:123@0.0.0.0:5432/stratus` (default)
-- SQL is only used for the rpc_downloader and importer-offline binaries
 - Storage options: RocksDB (default) or In-Memory
 
 ### Testing
@@ -44,11 +41,6 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 - `just e2e-leader-follower-up` - Leader-follower integration tests
 - `just contracts-test-stratus` - CloudWalk contracts testing
 - `just e2e-genesis` - Genesis configuration tests
-
-### Additional Binaries
-
-- `just rpc-downloader` - Download external RPC blocks to temp storage
-- `just importer-offline` - Import external RPC blocks to Stratus storage
 
 ## Architecture
 
@@ -61,7 +53,6 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
   - `primitives/` - Ethereum primitive types
   - `miner/` - Block mining functionality
   - `follower/` - Follower node with consensus and importer
-  - `external_rpc/` - External blockchain RPC with PostgreSQL
 - **`src/infra/`** - Infrastructure (metrics, tracing, Kafka, Sentry)
 - **`src/ledger/`** - Ledger event management
 - **`e2e/`** - TypeScript/Hardhat end-to-end tests

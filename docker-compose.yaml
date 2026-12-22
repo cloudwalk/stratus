@@ -90,7 +90,6 @@ services:
       - grafana-stack
 
 volumes:
-  postgres-data:
   loki-data:
   grafana-data:
   alloy-data:
