@@ -1,4 +1,4 @@
-//! In-memory storage implementations.
+//! In-memory temporary storage.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 use parking_lot::RwLockUpgradableReadGuard;
 #[cfg(not(feature = "dev"))]
 use parking_lot::RwLockWriteGuard;
+use stratus_metrics::timed;
 
 use crate::eth::executor::State;
 use crate::eth::executor::TransactionExecution;
@@ -15,8 +16,11 @@ use crate::eth::executor::types::state::Complete;
 #[cfg(feature = "dev")]
 use crate::eth::executor::types::state::CompleteValue;
 use crate::eth::storage::StorageError;
-use crate::eth::storage::temporary::inmemory::InMemoryTemporaryStorageState;
+use crate::eth::storage::permanent::RocksPermanentStorage;
+#[cfg(feature = "metrics")]
+use crate::eth::storage::stratus_storage::label;
 use crate::eth::storage::temporary::journal::JournalRecord;
+use crate::eth::storage::temporary::journal::RollingJournal;
 use crate::eth::types::Account;
 use crate::eth::types::Address;
 use crate::eth::types::BlockInfo;
@@ -39,14 +43,14 @@ use crate::eth::types::UnixTimeNow;
 use crate::eth::types::Wei;
 
 #[derive(Debug)]
-pub struct InmemoryTransactionTemporaryStorage {
-    pub pending_block: RwLock<InMemoryTemporaryStorageState>,
-    pub latest_block: RwLock<Option<(InMemoryTemporaryStorageState, Hash)>>,
+pub struct InMemoryTemporaryStorage {
+    pending_block: RwLock<InMemoryTemporaryStorageState>,
+    latest_block: RwLock<Option<(InMemoryTemporaryStorageState, Hash)>>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
 
-impl InmemoryTransactionTemporaryStorage {
+impl InMemoryTemporaryStorage {
     pub fn new(block_number: BlockNumber, parent_hash: Hash) -> Self {
         Self {
             pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, parent_hash, false)),
@@ -55,10 +59,23 @@ impl InmemoryTransactionTemporaryStorage {
         }
     }
 
-    pub fn set_pending_header(&self, number: BlockNumber, timestamp: UnixTime) {
-        let mut pending_block = self.pending_block.write();
-        pending_block.block.header.number = number;
-        pending_block.block.header.timestamp = timestamp.into();
+    /// Creates the temporary storage at the pending block number derived from the permanent
+    /// storage.
+    pub fn from_perm_storage(perm_storage: &RocksPermanentStorage) -> anyhow::Result<Self> {
+        tracing::info!("creating temporary storage");
+        let latest_block_hash = perm_storage
+            .read_block(crate::eth::rpc::BlockFilter::Latest)?
+            .map(|block| block.hash())
+            .unwrap_or_default();
+
+        let mined_block_number = perm_storage.read_mined_block_number();
+        let pending_block_number = if perm_storage.has_genesis()? && mined_block_number != BlockNumber::ZERO {
+            mined_block_number + 1
+        } else {
+            BlockNumber::ZERO
+        };
+
+        Ok(Self::new(pending_block_number, latest_block_hash))
     }
 
     // -------------------------------------------------------------------------
@@ -68,6 +85,12 @@ impl InmemoryTransactionTemporaryStorage {
     pub fn read_pending_block_header(&self) -> BlockInfo {
         let pending_block = self.pending_block.read();
         pending_block.block.header
+    }
+
+    pub fn set_pending_header(&self, number: BlockNumber, timestamp: UnixTime) {
+        let mut pending_block = self.pending_block.write();
+        pending_block.block.header.number = number;
+        pending_block.block.header.timestamp = timestamp.into();
     }
 
     // -------------------------------------------------------------------------
@@ -159,6 +182,7 @@ impl InmemoryTransactionTemporaryStorage {
     }
 
     // i think this is used only for eth_transactionByHash and getTransactionReceipt so we dont really need to clone the entire execution
+    #[timed(storage_read_transaction, labels(storage = label::TEMP, hit = result.is_some(), success = true))]
     pub fn read_transaction(&self, hash: Hash) -> Option<TransactionStage> {
         let pending = self.pending_block.read();
         if let Some(execution) = pending.block.transactions.get(&hash) {
@@ -300,5 +324,45 @@ impl InmemoryTransactionTemporaryStorage {
             .then(|| InMemoryTemporaryStorageState::create_journal(pending.block.header))
             .flatten();
         *self.latest_block.write() = None;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Inner State
+// -----------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct InMemoryTemporaryStorageState {
+    /// Block that is being mined.
+    block: PendingBlock,
+
+    /// Last state of accounts and slots. Can be recreated from the executions inside the pending block.
+    state: State<Complete>,
+
+    journal: Option<RollingJournal>,
+}
+
+impl InMemoryTemporaryStorageState {
+    pub fn new(block_number: BlockNumber, parent_hash: Hash, with_journal: bool) -> Self {
+        let block = PendingBlock::new_at_now(block_number, parent_hash);
+        let journal = with_journal.then(|| Self::create_journal(block.header)).flatten();
+
+        Self {
+            block,
+            state: State::default(),
+            journal,
+        }
+    }
+
+    pub fn create_journal(header: BlockInfo) -> Option<RollingJournal> {
+        RollingJournal::create(header)
+            .inspect_err(|err| tracing::error!(?err, "journal failed to create, temp state will be created without it"))
+            .ok()
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn reset(&mut self, parent_hash: Hash) {
+        self.block = PendingBlock::new_at_now(BlockNumber::ONE, parent_hash);
+        self.state = State::default();
     }
 }
