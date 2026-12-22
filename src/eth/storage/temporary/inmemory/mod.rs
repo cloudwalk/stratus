@@ -47,15 +47,19 @@ impl InMemoryTemporaryStorage {
     /// storage.
     pub fn from_perm_storage(perm_storage: &RocksPermanentStorage) -> anyhow::Result<Self> {
         tracing::info!("creating temporary storage");
-        let latest_block = perm_storage.read_block(crate::eth::rpc::BlockFilter::Latest)?;
+        let latest_block_hash = perm_storage
+            .read_block(crate::eth::rpc::BlockFilter::Latest)?
+            .map(|block| block.hash())
+            .unwrap_or_default();
+
         let mined_block_number = perm_storage.read_mined_block_number();
-        let pending_block_number = if !perm_storage.has_genesis()? && mined_block_number == BlockNumber::ZERO {
-            BlockNumber::ZERO
-        } else {
+        let pending_block_number = if perm_storage.has_genesis()? && mined_block_number != BlockNumber::ZERO {
             mined_block_number + 1
+        } else {
+            BlockNumber::ZERO
         };
 
-        Ok(Self::new(pending_block_number, latest_block.map(|block| block.hash()).unwrap_or_default()))
+        Ok(Self::new(pending_block_number, latest_block_hash))
     }
 
     pub fn read_pending_block_header(&self) -> BlockInfo {
@@ -154,8 +158,9 @@ impl InMemoryTemporaryStorageState {
             .ok()
     }
 
+    #[cfg(feature = "dev")]
     pub fn reset(&mut self, parent_hash: Hash) {
-        self.block = PendingBlock::new_at_now(1.into(), parent_hash);
+        self.block = PendingBlock::new_at_now(BlockNumber::ONE, parent_hash);
         self.state = State::default();
     }
 }
