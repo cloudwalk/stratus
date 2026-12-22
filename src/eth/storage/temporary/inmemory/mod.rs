@@ -78,8 +78,8 @@ impl InMemoryTemporaryStorage {
         self.transaction_storage.start_journal();
     }
 
-    pub fn finish_pending_block(&self) -> (PendingBlock, State<Complete>) {
-        self.transaction_storage.finish_pending_block()
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
+        self.transaction_storage.finish_pending_block(hash_override)
     }
 
     pub fn set_committed_block_hash(&self, block_hash: Hash) {

@@ -110,7 +110,7 @@ impl InmemoryTransactionTemporaryStorage {
         pending_block.journal = InMemoryTemporaryStorageState::create_journal(pending_block.block.header);
     }
 
-    pub fn finish_pending_block(&self) -> (PendingBlock, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
         let pending_block = self.pending_block.upgradable_read();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
@@ -126,7 +126,7 @@ impl InmemoryTransactionTemporaryStorage {
             (finished_block, pending_block.state.clone(), block_hash)
         };
         #[cfg(not(feature = "dev"))]
-        let block_hash = pending_block.block.compute_hash();
+        let block_hash = hash_override.unwrap_or_else(|| pending_block.block.compute_hash());
 
         let next_state = InMemoryTemporaryStorageState::new(
             pending_block.block.header.number.next_block_number(),

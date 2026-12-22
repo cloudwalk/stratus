@@ -49,7 +49,7 @@ impl ImporterWorker for ReexecutionWorker {
             }
         }
 
-        let (mut mined_block, changes) = self.miner.mine_local();
+        let (mut mined_block, changes) = self.miner.mine_local(Some(block.hash()));
         tracing::info!(number = %mined_block.number(), "mined imported block");
 
         // overwrite resulting block's header. can remove after the entire cluster is updated

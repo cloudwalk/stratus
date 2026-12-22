@@ -279,11 +279,11 @@ impl StratusStorage {
     }
 
     #[timed(storage_finish_pending_block)]
-    pub fn finish_pending_block(&self) -> (PendingBlock, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("storage::finish_pending_block", block_number = tracing::field::Empty).entered();
 
-        let result = self.temp.finish_pending_block();
+        let result = self.temp.finish_pending_block(hash_override);
         Span::with(|s| s.rec_str("block_number", &result.0.header.number));
 
         result

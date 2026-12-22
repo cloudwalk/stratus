@@ -36,6 +36,7 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
     let block_size = block.0.header.size;
     let block_parent_hash = block.header.parent_hash.into();
     let block_tx_root = block.header.transactions_root.into();
+    let block_bloom = block.header.logs_bloom.into();
 
     let BlockTransactions::Full(mut transactions) = block.0.transactions else {
         bail!("expected full transactions, got hashes or uncle");
@@ -133,6 +134,7 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
         transactions_mined,
     );
     block.header.gas_used = Gas::from(block_gas_used);
+    block.header.bloom = block_bloom;
 
     Ok(block)
 }
