@@ -11,9 +11,10 @@ use anyhow::anyhow;
 use clap::Parser;
 use display_json::DebugAsJson;
 
-/// Genesis file configuration
-#[cfg(feature = "dev")]
-use crate::config::GenesisFileConfig;
+use crate::eth::executor::State;
+use crate::eth::executor::types::state::Complete;
+use crate::eth::genesis::GenesisConfig;
+use crate::eth::types::Block;
 use crate::ext::duration_serde;
 use crate::ext::option_duration_serde;
 use crate::ext::parse_duration;
@@ -64,18 +65,9 @@ pub struct PermanentStorageConfig {
     #[serde(rename = "file_descriptors_limit")]
     pub rocks_file_descriptors_limit: u64,
 
-    /// Genesis file configuration (available with the `dev` feature).
-    #[clap(flatten)]
-    #[cfg(feature = "dev")]
-    #[serde(rename = "genesis")]
-    pub genesis_file: GenesisFileConfig,
-
-    /// Genesis file configuration is only available with the `dev` feature; the section is parsed
-    /// and ignored on other builds so config files stay portable across binaries.
-    #[arg(skip)]
-    #[cfg(not(feature = "dev"))]
-    #[serde(rename = "genesis", skip_serializing)]
-    pub genesis_file: (),
+    /// Path to the genesis.json file.
+    #[arg(id = "storage.permanent.genesis_path", long = "genesis-path")]
+    pub genesis_path: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -88,10 +80,7 @@ impl Default for PermanentStorageConfig {
             rocks_disable_sync_write: false,
             rocks_cf_size_metrics_interval: None,
             rocks_file_descriptors_limit: Self::default_file_descriptors_limit(),
-            #[cfg(feature = "dev")]
-            genesis_file: GenesisFileConfig::default(),
-            #[cfg(not(feature = "dev"))]
-            genesis_file: (),
+            genesis_path: None,
         }
     }
 }
@@ -100,6 +89,16 @@ impl PermanentStorageConfig {
     #[cfg(test)]
     const fn default_file_descriptors_limit() -> u64 {
         if cfg!(feature = "dev") { 65536 } else { 1048576 }
+    }
+
+    pub fn genesis_block_and_state(&self) -> anyhow::Result<(Block, State<Complete>)> {
+        if let Some(path) = &self.genesis_path
+            && path.exists()
+        {
+            Ok(GenesisConfig::load(path)?.create_block_and_state())
+        } else {
+            Ok(GenesisConfig::default().create_block_and_state())
+        }
     }
 }
 
@@ -116,7 +115,7 @@ impl PermanentStorageConfig {
         let db_path = data_directory.join("rocksdb").to_string_lossy().into_owned();
         tracing::info!(?db_path, "starting rocksdb storage");
 
-        RocksPermanentStorage::new(
+        let perm_storage = RocksPermanentStorage::new(
             db_path,
             self.rocks_shutdown_timeout,
             self.rocks_cf_cache.clone(),
@@ -124,6 +123,13 @@ impl PermanentStorageConfig {
             #[cfg(feature = "metrics")]
             self.rocks_cf_size_metrics_interval,
             self.rocks_file_descriptors_limit,
-        )
+        )?;
+
+        if !perm_storage.has_genesis()? {
+            let (genesis_block, genesis_state) = self.genesis_block_and_state()?;
+            perm_storage.save_block(genesis_block, genesis_state.finalize())?;
+        }
+
+        Ok(perm_storage)
     }
 }

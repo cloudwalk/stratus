@@ -87,6 +87,11 @@ mod tests {
     use crate::eth::types::Wei;
 
     impl StratusStorage {
+        /// Returns whether the genesis block exists
+        pub fn has_genesis(&self) -> Result<bool, StorageError> {
+            self.perm.has_genesis()
+        }
+
         /// Builds a successful execution for the current pending block.
         pub fn mock_execution(&self) -> TransactionExecution {
             let header = self.read_pending_block_header();
@@ -144,7 +149,7 @@ mod tests {
                     rocks_cf_cache: super::permanent::RocksCfCacheConfig::default(),
                     rocks_disable_sync_write: false,
                     rocks_cf_size_metrics_interval: None,
-                    genesis_file: crate::config::GenesisFileConfig::default(),
+                    genesis_path: None,
                     rocks_file_descriptors_limit: 1024,
                 },
             )

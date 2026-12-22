@@ -1,7 +1,6 @@
 use alloy_primitives::B256;
 use alloy_rpc_types_eth::BlockTransactions;
 use display_json::DebugAsJson;
-use indexmap::IndexMap;
 use itertools::Itertools;
 
 use crate::alias::AlloyBlockAlloyTransaction;
@@ -10,7 +9,6 @@ use crate::alias::AlloyTransaction;
 use crate::alias::JsonValue;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::types::BlockHeader;
-use crate::eth::types::BlockInfo;
 use crate::eth::types::BlockNumber;
 use crate::eth::types::Hash;
 use crate::eth::types::Index;
@@ -31,19 +29,6 @@ impl Block {
     /// Creates a new block with the given number and timestamp.
     pub fn new(header: BlockHeader, transactions: Vec<TransactionMined>) -> Self {
         Self { header, transactions }
-    }
-
-    /// Constructs an empty genesis block.
-    pub fn genesis() -> Block {
-        PendingBlock {
-            header: BlockInfo {
-                number: BlockNumber::ZERO,
-                timestamp: UnixTime::from(1702568764).into(),
-            },
-            parent_hash: Hash::ZERO,
-            transactions: IndexMap::new(),
-        }
-        .into()
     }
 
     /// Serializes itself to JSON-RPC block format with full transactions included.

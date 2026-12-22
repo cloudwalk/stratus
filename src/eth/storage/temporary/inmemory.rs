@@ -23,6 +23,7 @@ use crate::eth::storage::temporary::journal::JournalRecord;
 use crate::eth::storage::temporary::journal::RollingJournal;
 use crate::eth::types::Account;
 use crate::eth::types::Address;
+use crate::eth::types::Block;
 use crate::eth::types::BlockInfo;
 use crate::eth::types::BlockNumber;
 #[cfg(feature = "dev")]
@@ -45,16 +46,19 @@ use crate::eth::types::Wei;
 #[derive(Debug)]
 pub struct InMemoryTemporaryStorage {
     pending_block: RwLock<InMemoryTemporaryStorageState>,
-    latest_block: RwLock<Option<(InMemoryTemporaryStorageState, Hash)>>,
+    latest_block: RwLock<(InMemoryTemporaryStorageState, Hash)>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
 
 impl InMemoryTemporaryStorage {
-    pub fn new(block_number: BlockNumber, parent_hash: Hash) -> Self {
+    pub fn new(block_number: BlockNumber, latest_block: Block) -> Self {
         Self {
-            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, parent_hash, false)),
-            latest_block: RwLock::new(None),
+            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, latest_block.hash(), false)),
+            latest_block: RwLock::new((
+                InMemoryTemporaryStorageState::new(latest_block.number(), latest_block.header.parent_hash, false),
+                latest_block.hash(),
+            )),
             with_journal: AtomicBool::new(false),
         }
     }
@@ -63,19 +67,11 @@ impl InMemoryTemporaryStorage {
     /// storage.
     pub fn from_perm_storage(perm_storage: &RocksPermanentStorage) -> anyhow::Result<Self> {
         tracing::info!("creating temporary storage");
-        let latest_block_hash = perm_storage
+        let latest_block = perm_storage
             .read_block(crate::eth::rpc::BlockFilter::Latest)?
-            .map(|block| block.hash())
-            .unwrap_or_default();
+            .expect("generis should already have been created at this point");
 
-        let mined_block_number = perm_storage.read_mined_block_number();
-        let pending_block_number = if perm_storage.has_genesis()? && mined_block_number != BlockNumber::ZERO {
-            mined_block_number + 1
-        } else {
-            BlockNumber::ZERO
-        };
-
-        Ok(Self::new(pending_block_number, latest_block_hash))
+        Ok(Self::new(latest_block.number().next_block_number(), latest_block))
     }
 
     // -------------------------------------------------------------------------
@@ -160,17 +156,16 @@ impl InMemoryTemporaryStorage {
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState>::upgrade(pending_block);
         let mut latest = self.latest_block.write();
 
-        let retired = latest.replace((std::mem::replace(&mut *pending_block, next_state), block_hash));
+        let next_latest = (std::mem::replace(&mut *pending_block, next_state), block_hash);
+        let retired = std::mem::replace(&mut *latest, next_latest);
 
         drop(pending_block);
 
         #[cfg(not(feature = "dev"))]
         let (finished_block, state) = {
-            let latest = RwLockWriteGuard::<Option<(InMemoryTemporaryStorageState, Hash)>>::downgrade(latest);
+            let latest = RwLockWriteGuard::<(InMemoryTemporaryStorageState, Hash)>::downgrade(latest);
 
-            #[allow(clippy::expect_used)]
-            let (latest_state, _) = latest.as_ref().expect("latest should be Some after finishing the pending block");
-            (latest_state.block.clone(), latest_state.state.clone())
+            (latest.0.block.clone(), latest.0.state.clone())
         };
         #[cfg(feature = "dev")]
         drop(latest);
@@ -190,7 +185,7 @@ impl InMemoryTemporaryStorage {
         }
 
         let latest = self.latest_block.read();
-        let (block, block_hash) = latest.as_ref()?;
+        let (block, block_hash) = &*latest;
         let (index, _, execution) = block.block.transactions.get_full(&hash)?;
         let first_log_index: u64 = block.block.transactions.values().take(index).map(|tx| tx.logs().len() as u64).sum();
         Some(TransactionStage::Mined(TransactionMined::from_execution(
@@ -211,8 +206,10 @@ impl InMemoryTemporaryStorage {
             None => self
                 .latest_block
                 .read()
-                .as_ref()
-                .and_then(|latest| latest.0.state.accounts.get(&address))
+                .0
+                .state
+                .accounts
+                .get(&address)
                 .map(|account| account.clone().to_account(address)),
         }
     }
@@ -223,8 +220,11 @@ impl InMemoryTemporaryStorage {
             None => self
                 .latest_block
                 .read()
-                .as_ref()
-                .and_then(|latest| latest.0.state.slots.get(&(address, index)).map(|value| Slot::new(index, *value.value()))),
+                .0
+                .state
+                .slots
+                .get(&(address, index))
+                .map(|value| Slot::new(index, *value.value())),
         }
     }
 
@@ -233,14 +233,12 @@ impl InMemoryTemporaryStorage {
     /// Batched: each lock is acquired once for the whole key set, instead of once per key,
     /// to reduce contention with the executor.
     pub fn retain_missing_accounts(&self, addresses: &mut Vec<Address>) {
-        {
-            let pending_block = self.pending_block.read();
-            addresses.retain(|address| !pending_block.state.accounts.contains_key(address));
-        }
+        let pending_block = self.pending_block.read();
+        addresses.retain(|address| !pending_block.state.accounts.contains_key(address));
+        drop(pending_block);
+
         let latest_block = self.latest_block.read();
-        if let Some(latest_block) = latest_block.as_ref() {
-            addresses.retain(|address| !latest_block.0.state.accounts.contains_key(address));
-        }
+        addresses.retain(|address| !latest_block.0.state.accounts.contains_key(address));
     }
 
     /// Retains only the slot keys that are missing from both the pending and latest temporary states.
@@ -248,14 +246,12 @@ impl InMemoryTemporaryStorage {
     /// Batched: each lock is acquired once for the whole key set, instead of once per key,
     /// to reduce contention with the executor.
     pub fn retain_missing_slots(&self, slot_keys: &mut Vec<(Address, SlotIndex)>) {
-        {
-            let pending_block = self.pending_block.read();
-            slot_keys.retain(|slot_key| !pending_block.state.slots.contains_key(slot_key));
-        }
+        let pending_block = self.pending_block.read();
+        slot_keys.retain(|slot_key| !pending_block.state.slots.contains_key(slot_key));
+        drop(pending_block);
+
         let latest_block = self.latest_block.read();
-        if let Some(latest_block) = latest_block.as_ref() {
-            slot_keys.retain(|slot_key| !latest_block.0.state.slots.contains_key(slot_key));
-        }
+        slot_keys.retain(|slot_key| !latest_block.0.state.slots.contains_key(slot_key));
     }
 
     // -------------------------------------------------------------------------
@@ -315,15 +311,18 @@ impl InMemoryTemporaryStorage {
     // Global state
     // -------------------------------------------------------------------------
     #[cfg(feature = "dev")]
-    pub fn reset(&self, parent_hash: Hash) {
+    pub fn reset(&self, parent_block: Block) {
         let mut pending = self.pending_block.write();
-        pending.reset(parent_hash);
+        pending.reset(parent_block.hash());
         pending.journal = self
             .with_journal
             .load(Ordering::Relaxed)
             .then(|| InMemoryTemporaryStorageState::create_journal(pending.block.header))
             .flatten();
-        *self.latest_block.write() = None;
+
+        let mut latest = self.latest_block.write();
+        latest.0.reset(parent_block.header.parent_hash);
+        latest.1 = parent_block.hash()
     }
 }
 
