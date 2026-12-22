@@ -288,9 +288,9 @@ impl InmemoryTransactionTemporaryStorage {
     // Global state
     // -------------------------------------------------------------------------
     #[cfg(feature = "dev")]
-    pub fn reset(&self) {
+    pub fn reset(&self, parent_hash: Hash) {
         let mut pending = self.pending_block.write();
-        pending.reset();
+        pending.reset(parent_hash);
         pending.journal = self
             .with_journal
             .load(Ordering::Relaxed)

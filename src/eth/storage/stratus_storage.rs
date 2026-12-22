@@ -505,10 +505,6 @@ impl StratusStorage {
         tracing::debug!(storage = %label::PERM, "resetting permanent storage");
         self.perm.reset()?;
 
-        // reset temp
-        tracing::debug!(storage = %label::TEMP, "reseting temporary storage");
-        self.temp.reset();
-
         // Try to load genesis block from the genesis file or use default
         let genesis_block = if let Some(genesis_path) = self.perm_config.genesis_file.missing_file() {
             tracing::error!("genesis file not found at: {:?}", genesis_path);
@@ -534,6 +530,11 @@ impl StratusStorage {
             tracing::info!("using default genesis block");
             Block::genesis()
         };
+
+        // reset temp
+        tracing::debug!(storage = %label::TEMP, "reseting temporary storage");
+        self.temp.reset(genesis_block.hash());
+
         // Try to load genesis.json from the path specified in GenesisFileConfig
         // or use default genesis configuration
         let (genesis_accounts, genesis_slots) = if let Some(genesis_path) = self.perm_config.genesis_file.missing_file() {

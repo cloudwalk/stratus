@@ -55,10 +55,7 @@ impl InMemoryTemporaryStorage {
             mined_block_number + 1
         };
 
-        Ok(Self::new(
-            pending_block_number,
-            latest_block.map(|block| block.hash()).unwrap_or(BlockNumber::ZERO.hash()),
-        ))
+        Ok(Self::new(pending_block_number, latest_block.map(|block| block.hash()).unwrap_or_default()))
     }
 
     pub fn read_pending_block_header(&self) -> BlockInfo {
@@ -119,8 +116,8 @@ impl InMemoryTemporaryStorage {
     }
 
     #[cfg(feature = "dev")]
-    pub fn reset(&self) {
-        self.transaction_storage.reset();
+    pub fn reset(&self, parent_hash: Hash) {
+        self.transaction_storage.reset(parent_hash);
     }
 }
 
@@ -157,8 +154,8 @@ impl InMemoryTemporaryStorageState {
             .ok()
     }
 
-    pub fn reset(&mut self) {
-        self.block = PendingBlock::new_at_now(1.into(), BlockNumber::ZERO.hash());
+    pub fn reset(&mut self, parent_hash: Hash) {
+        self.block = PendingBlock::new_at_now(1.into(), parent_hash);
         self.state = State::default();
     }
 }
