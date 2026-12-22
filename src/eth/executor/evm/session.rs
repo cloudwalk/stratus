@@ -71,10 +71,11 @@ impl Database for RevmSession {
     }
 
     fn block_hash(&mut self, block_number: u64) -> Result<B256, StratusError> {
-        self.storage
-            .read_block(crate::eth::rpc::BlockFilter::Number(block_number.into()))
-            .map(|ok| ok.map(|block| block.hash().into()).unwrap_or(B256::ZERO))
-            .map_err(|err| err.into())
+        match self.storage.read_block(crate::eth::rpc::BlockFilter::Number(block_number.into())) {
+            Ok(Some(block)) => Ok(block.hash().into()),
+            Ok(None) => Ok(B256::ZERO),
+            Err(err) => Err(err.into()),
+        }
     }
 }
 
