@@ -19,7 +19,7 @@ pub enum StorageError {
     // #[error("Transaction execution conflicts: {0:?}.")]
     // #[error_code = 3]
     // TransactionConflict(Box<ExecutionConflicts>),
-    #[error("transaction input does not match block header")]
+    #[error("transaction input does not match block header: expected={expected:?}; actual={actual:?}")]
     #[error_code = 4]
     EvmInputMismatch {
         expected: Box<TransactionExecutionInput>,
@@ -49,4 +49,8 @@ pub enum StorageError {
     #[error("transaction journal error: {err}")]
     #[error_code = 10]
     Journal { err: anyhow::Error },
+
+    #[error("the transaction did complete before the block was closed")]
+    #[error_code = 11]
+    TooLate,
 }

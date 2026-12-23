@@ -89,7 +89,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
 
     pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
-        let mut pending_block = self.pending_block.write();
+        let mut pending_block = self.pending_block.try_write().ok_or(StorageError::TooLate)?;
 
         // check conflicts
         if tx.input != pending_block.block.header {
