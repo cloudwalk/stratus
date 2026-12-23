@@ -114,10 +114,11 @@ impl GenesisConfig {
             parent_hash: self.parentHash,
             transactions: IndexMap::new(),
         };
+        let tx_root = pending.tx_root();
         let header = BlockHeader {
             number: self.number,
-            hash: pending.compute_hash(),
-            transactions_root: pending.tx_root(),
+            hash: pending.compute_hash(tx_root),
+            transactions_root: tx_root,
             gas_used: self.gasUsed,
             gas_limit: self.gasLimit,
             bloom: LogsBloom::default(),

@@ -37,12 +37,12 @@ impl PendingBlock {
         ordered_trie_root(&txs_hashes).into()
     }
 
-    pub fn compute_hash(&self) -> Hash {
+    pub fn compute_hash(&self, tx_root: Hash) -> Hash {
         let mut hasher = Keccak256::new();
 
         hasher.update(self.header.number.as_u64().to_be_bytes());
         hasher.update(self.header.timestamp.to_be_bytes());
-        hasher.update(self.tx_root());
+        hasher.update(tx_root);
         hasher.update(self.parent_hash.as_ref());
         hasher.finalize().into()
     }
