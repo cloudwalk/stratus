@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use parking_lot::RwLock;
-#[cfg(not(feature = "dev"))]
 use parking_lot::RwLockWriteGuard;
 use stratus_metrics::timed;
 
