@@ -139,15 +139,16 @@ impl TransactionWorker {
 
             match miner.save_execution(tx_execution, evm_result.state, journal_record.as_ref()) {
                 Ok(_) => return Ok(evm_metrics),
-                Err(e) => match e {
-                    StratusError::Storage(StorageError::EvmInputMismatch { ref expected, ref actual }) => {
-                        tracing::warn!(?expected, ?actual, "evm input and block header mismatch");
+                Err(err) => match err {
+                    StratusError::Storage(StorageError::EvmInputMismatch { .. }) | StratusError::Storage(StorageError::TooLate) => {
+                        tracing::warn!(%err, "failed to save execution.");
                         if attempt >= max_attempts {
-                            return Err(e);
+                            return Err(err);
                         }
                         continue;
                     }
-                    _ => return Err(e),
+
+                    _ => return Err(err),
                 },
             }
         }
