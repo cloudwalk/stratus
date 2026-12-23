@@ -481,7 +481,7 @@ impl RocksStorageState {
 
     pub fn prepare_block_insertion(&self, block: Block, account_changes: State<Final>, batch: &mut WriteBatch) -> Result<()> {
         let mut txs_batch = vec![];
-        for transaction in block.transactions.iter().cloned() {
+        for transaction in block.transactions.values().cloned() {
             txs_batch.push((transaction.info.hash.into(), transaction.input.block_number.into()));
         }
 
@@ -838,25 +838,26 @@ mod tests {
 
         // 100 blocks with 1 transaction, with 2 logs, total: 200 logs
         for number in 0..100 {
+            let transaction = TransactionMined {
+                execution: TransactionExecution {
+                    input: TransactionExecutionInput {
+                        block_number: number.into(),
+                        ..Faker.fake()
+                    },
+                    output: TransactionExecutionResult {
+                        logs: vec![Faker.fake(), Faker.fake()],
+                        ..Default::default()
+                    },
+                    ..Faker.fake()
+                },
+                ..Faker.fake()
+            };
             let block = Block {
                 header: BlockHeader {
                     number: number.into(),
                     ..Faker.fake()
                 },
-                transactions: vec![TransactionMined {
-                    execution: TransactionExecution {
-                        input: TransactionExecutionInput {
-                            block_number: number.into(),
-                            ..Faker.fake()
-                        },
-                        output: TransactionExecutionResult {
-                            logs: vec![Faker.fake(), Faker.fake()],
-                            ..Default::default()
-                        },
-                        ..Faker.fake()
-                    },
-                    ..Faker.fake()
-                }],
+                transactions: [(transaction.info.hash, transaction)].into_iter().collect(),
             };
 
             state.save_block(block, State::<Complete>::default().finalize()).unwrap();

@@ -301,7 +301,7 @@ impl Miner {
         let (block, changes) = self.storage.finish_pending_block(hash_override);
         Span::with(|s| s.rec_str("block_number", &block.header.number));
 
-        (block.into(), changes)
+        (block, changes)
     }
 
     #[timed(miner_commit, labels(item = || item.as_ref()))]

@@ -35,7 +35,6 @@ use crate::eth::types::Hash;
 use crate::eth::types::LogMessage;
 #[cfg(feature = "dev")]
 use crate::eth::types::Nonce;
-use crate::eth::types::PendingBlock;
 use crate::eth::types::Slot;
 use crate::eth::types::SlotIndex;
 use crate::eth::types::SlotValue;
@@ -264,7 +263,7 @@ impl StratusStorage {
     }
 
     #[timed(storage_finish_pending_block)]
-    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("storage::finish_pending_block", block_number = tracing::field::Empty).entered();
 

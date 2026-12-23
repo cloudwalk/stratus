@@ -96,7 +96,7 @@ fn compare_with_imported(mined_block: &Block, imported: &Block) -> anyhow::Resul
 
     let block_number = mined_block.number();
 
-    for (mined_tx, imported_tx) in mined_block.transactions.iter().zip(&imported.transactions) {
+    for (mined_tx, imported_tx) in mined_block.transactions.values().zip(imported.transactions.values()) {
         let mined_result = &mined_tx.execution.output;
         let imported_result = &imported_tx.execution.output;
 

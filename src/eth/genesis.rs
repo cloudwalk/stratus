@@ -135,7 +135,7 @@ impl GenesisConfig {
             nonce: self.nonce,
         };
 
-        (Block::new(header, Vec::new()), state)
+        (Block::new(header, IndexMap::new()), state)
     }
 }
 

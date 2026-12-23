@@ -44,7 +44,7 @@ impl From<Block> for BlockRocksdb {
                 total_difficulty: item.header.total_difficulty.into(),
                 nonce: item.header.nonce.into(),
             },
-            transactions: item.transactions.into_iter().map(TransactionMinedRocksdb::from).collect(),
+            transactions: item.transactions.into_values().map(TransactionMinedRocksdb::from).collect(),
         }
     }
 }
@@ -79,7 +79,8 @@ impl From<BlockRocksdb> for Block {
             .map(|tx| {
                 let first_log_index = log_index;
                 log_index += Index(tx.logs.len() as u64);
-                TransactionMined::from_rocks_primitives(tx, header.number.into(), header.hash.into(), first_log_index)
+                let transaction_mined = TransactionMined::from_rocks_primitives(tx, header.number.into(), header.hash.into(), first_log_index);
+                (transaction_mined.info.hash, transaction_mined)
             })
             .collect();
         Block { header, transactions }
@@ -106,18 +107,18 @@ mod tests {
     fn sample_block() -> Block {
         let mut block = fake_first::<Block>();
         block.header.number = BlockNumber::from(1u32);
-        block.transactions = fake_list::<TransactionMined>(4);
+        block.transactions = fake_list::<TransactionMined>(4).into_iter().map(|tx| (tx.info.hash, tx)).collect();
         // give the first three transactions two logs each, leave the last one logless, and set the
         // running log-index accumulator the leader uses when mining (`From<PendingBlock> for
         // Block`), so mined data round-trips without depending on random fixture values, including
         // for transactions without logs
-        for (transaction_index, transaction) in block.transactions.iter_mut().enumerate() {
+        for (transaction_index, (_, transaction)) in block.transactions.iter_mut().enumerate() {
             transaction.mined_data.index = Index::from(transaction_index as u64);
             transaction.mined_data.first_log_index = Index::from((transaction_index as u64) * 2);
             let log = fake_first::<Log>();
             transaction.execution.output.logs = vec![log.clone(), log];
         }
-        block.transactions.last_mut().expect("sample has four transactions").execution.output.logs = vec![];
+        block.transactions.last_mut().expect("sample has four transactions").1.execution.output.logs = vec![];
         block
     }
 
@@ -139,7 +140,7 @@ mod tests {
         assert_eq!(first.header, original.header);
 
         // mined data is rebuilt from the DTO fields, preserving the leader invariants
-        for (original_transaction, rebuilt_transaction) in original.transactions.iter().zip(first.transactions.iter()) {
+        for (original_transaction, rebuilt_transaction) in original.transactions.values().zip(first.transactions.values()) {
             assert_eq!(rebuilt_transaction.mined_data.index, original_transaction.mined_data.index);
             assert_eq!(rebuilt_transaction.mined_data.first_log_index, original_transaction.mined_data.first_log_index);
             // the block hash is rebuilt from the header the block was read with, not the stale

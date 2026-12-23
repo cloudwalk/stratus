@@ -454,10 +454,7 @@ mod tests {
             ssl_key_location = "/key.pem"
         "#;
 
-        #[cfg(feature = "dev")]
         const GENESIS_SECTION: &str = "genesis_path = \"config/genesis.local.json\"";
-        #[cfg(not(feature = "dev"))]
-        const GENESIS_SECTION: &str = "";
 
         let file = file.replace("{GENESIS_SECTION}", GENESIS_SECTION);
         let config = load_with(&[], &file).unwrap();
@@ -661,10 +658,7 @@ mod tests {
             ssl_key_location = "/key.pem"
         "#;
 
-        #[cfg(feature = "dev")]
         const GENESIS_SECTION: &str = "genesis_path = \"config/genesis.local.json\"";
-        #[cfg(not(feature = "dev"))]
-        const GENESIS_SECTION: &str = "";
 
         let file = file.replace("{GENESIS_SECTION}", GENESIS_SECTION);
         let table = super::parse_config_table(&file).unwrap();
