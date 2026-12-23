@@ -292,7 +292,9 @@ mod tests {
     use crate::eth::types::Account;
     use crate::eth::types::Address;
     use crate::eth::types::Block;
+    use crate::eth::types::BlockHeader;
     use crate::eth::types::BlockNumber;
+    use crate::eth::types::Hash;
     use crate::eth::types::UnixTime;
     use crate::eth::types::Wei;
 
@@ -371,7 +373,10 @@ mod tests {
         // `post_process` returns `ExecutionChanges<Incomplete>` — it does NOT read perm, so the
         // fetcher being ahead does not corrupt the changes.
         let fetched_3 = (
-            BlockRocksdb::from(Block::new(BlockNumber::from(3u64), UnixTime::from(0u64))),
+            BlockRocksdb::from(Block::new(
+                BlockHeader::new(BlockNumber::from(3u64), Hash::ZERO, Hash::ZERO, Hash::ZERO, UnixTime::from(0u64), 0.into()),
+                Vec::new(),
+            )),
             block_changes_nonce_only(address),
         );
         let (block_3, changes_3) = fetcher.post_process(fetched_3).await.expect("post_process");

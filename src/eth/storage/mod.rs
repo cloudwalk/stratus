@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use clap::Parser;
 use display_json::DebugAsJson;
-pub use temporary::compute_pending_block_number;
 
 use crate::eth::types::StratusError;
 
@@ -104,7 +103,7 @@ mod tests {
         pub fn mine_block_with_mock_execution(&self, state: State<Complete>) -> BlockNumber {
             self.save_execution(self.mock_execution(), state, None).expect("save execution");
 
-            let (block, block_changes) = self.finish_pending_block();
+            let (block, block_changes) = self.finish_pending_block(None);
             let block_number = block.header.number;
             self.save_block(block.into(), block_changes).expect("save block");
             block_number

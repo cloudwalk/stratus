@@ -9,7 +9,6 @@ use crate::eth::storage::StorageError;
 use crate::eth::storage::permanent::RocksPermanentStorage;
 #[cfg(feature = "metrics")]
 use crate::eth::storage::stratus_storage::label;
-use crate::eth::storage::temporary::compute_pending_block_number;
 use crate::eth::storage::temporary::inmemory::transaction::InmemoryTransactionTemporaryStorage;
 use crate::eth::storage::temporary::journal::JournalRecord;
 use crate::eth::storage::temporary::journal::RollingJournal;
@@ -38,9 +37,9 @@ pub struct InMemoryTemporaryStorage {
 }
 
 impl InMemoryTemporaryStorage {
-    pub fn new(block_number: BlockNumber) -> Self {
+    pub fn new(block_number: BlockNumber, parent_hash: Hash) -> Self {
         Self {
-            transaction_storage: InmemoryTransactionTemporaryStorage::new(block_number),
+            transaction_storage: InmemoryTransactionTemporaryStorage::new(block_number, parent_hash),
         }
     }
 
@@ -48,8 +47,19 @@ impl InMemoryTemporaryStorage {
     /// storage.
     pub fn from_perm_storage(perm_storage: &RocksPermanentStorage) -> anyhow::Result<Self> {
         tracing::info!("creating temporary storage");
-        let pending_block_number = compute_pending_block_number(perm_storage)?;
-        Ok(Self::new(pending_block_number))
+        let latest_block_hash = perm_storage
+            .read_block(crate::eth::rpc::BlockFilter::Latest)?
+            .map(|block| block.hash())
+            .unwrap_or_default();
+
+        let mined_block_number = perm_storage.read_mined_block_number();
+        let pending_block_number = if perm_storage.has_genesis()? && mined_block_number != BlockNumber::ZERO {
+            mined_block_number + 1
+        } else {
+            BlockNumber::ZERO
+        };
+
+        Ok(Self::new(pending_block_number, latest_block_hash))
     }
 
     pub fn read_pending_block_header(&self) -> BlockInfo {
@@ -72,8 +82,8 @@ impl InMemoryTemporaryStorage {
         self.transaction_storage.start_journal();
     }
 
-    pub fn finish_pending_block(&self) -> (PendingBlock, State<Complete>) {
-        self.transaction_storage.finish_pending_block()
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
+        self.transaction_storage.finish_pending_block(hash_override)
     }
 
     #[timed(storage_read_transaction, labels(storage = label::TEMP, hit = result.is_some(), success = true))]
@@ -110,8 +120,8 @@ impl InMemoryTemporaryStorage {
     }
 
     #[cfg(feature = "dev")]
-    pub fn reset(&self) {
-        self.transaction_storage.reset();
+    pub fn reset(&self, parent_hash: Hash) {
+        self.transaction_storage.reset(parent_hash);
     }
 }
 
@@ -131,8 +141,8 @@ pub struct InMemoryTemporaryStorageState {
 }
 
 impl InMemoryTemporaryStorageState {
-    pub fn new(block_number: BlockNumber, with_journal: bool) -> Self {
-        let block = PendingBlock::new_at_now(block_number);
+    pub fn new(block_number: BlockNumber, parent_hash: Hash, with_journal: bool) -> Self {
+        let block = PendingBlock::new_at_now(block_number, parent_hash);
         let journal = with_journal.then(|| Self::create_journal(block.header)).flatten();
 
         Self {
@@ -148,8 +158,9 @@ impl InMemoryTemporaryStorageState {
             .ok()
     }
 
-    pub fn reset(&mut self) {
-        self.block = PendingBlock::new_at_now(1.into());
+    #[cfg(feature = "dev")]
+    pub fn reset(&mut self, parent_hash: Hash) {
+        self.block = PendingBlock::new_at_now(BlockNumber::ONE, parent_hash);
         self.state = State::default();
     }
 }

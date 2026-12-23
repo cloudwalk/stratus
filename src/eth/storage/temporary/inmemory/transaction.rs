@@ -41,15 +41,15 @@ use crate::eth::types::Wei;
 #[derive(Debug)]
 pub struct InmemoryTransactionTemporaryStorage {
     pub pending_block: RwLock<InMemoryTemporaryStorageState>,
-    pub latest_block: RwLock<Option<InMemoryTemporaryStorageState>>,
+    pub latest_block: RwLock<Option<(InMemoryTemporaryStorageState, Hash)>>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
 
 impl InmemoryTransactionTemporaryStorage {
-    pub fn new(block_number: BlockNumber) -> Self {
+    pub fn new(block_number: BlockNumber, parent_hash: Hash) -> Self {
         Self {
-            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, false)),
+            pending_block: RwLock::new(InMemoryTemporaryStorageState::new(block_number, parent_hash, false)),
             latest_block: RwLock::new(None),
             with_journal: AtomicBool::new(false),
         }
@@ -110,36 +110,43 @@ impl InmemoryTransactionTemporaryStorage {
         pending_block.journal = InMemoryTemporaryStorageState::create_journal(pending_block.block.header);
     }
 
-    pub fn finish_pending_block(&self) -> (PendingBlock, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (PendingBlock, State<Complete>) {
         let pending_block = self.pending_block.upgradable_read();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
         #[cfg(feature = "dev")]
-        let (finished_block, state) = {
+        let (finished_block, state, block_hash) = {
             let mut finished_block = pending_block.block.clone();
             // Update block timestamp only if evm_setNextBlockTimestamp was called,
             // otherwise keep the original timestamp from pending block creation
             if UnixTime::evm_set_next_block_timestamp_was_called() {
                 finished_block.header.timestamp = UnixTimeNow::default();
             }
-            (finished_block, pending_block.state.clone())
+            let block_hash = finished_block.compute_hash();
+            (finished_block, pending_block.state.clone(), block_hash)
         };
+        #[cfg(not(feature = "dev"))]
+        let block_hash = hash_override.unwrap_or_else(|| pending_block.block.compute_hash());
 
-        let next_state = InMemoryTemporaryStorageState::new(pending_block.block.header.number.next_block_number(), self.with_journal.load(Ordering::Relaxed));
+        let next_state = InMemoryTemporaryStorageState::new(
+            pending_block.block.header.number.next_block_number(),
+            block_hash,
+            self.with_journal.load(Ordering::Relaxed),
+        );
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState>::upgrade(pending_block);
         let mut latest = self.latest_block.write();
 
-        let retired = latest.replace(std::mem::replace(&mut *pending_block, next_state));
+        let retired = latest.replace((std::mem::replace(&mut *pending_block, next_state), block_hash));
 
         drop(pending_block);
 
         #[cfg(not(feature = "dev"))]
         let (finished_block, state) = {
-            let latest = RwLockWriteGuard::<Option<InMemoryTemporaryStorageState>>::downgrade(latest);
+            let latest = RwLockWriteGuard::<Option<(InMemoryTemporaryStorageState, Hash)>>::downgrade(latest);
 
             #[allow(clippy::expect_used)]
-            let latest_state = latest.as_ref().expect("latest should be Some after finishing the pending block");
+            let (latest_state, _) = latest.as_ref().expect("latest should be Some after finishing the pending block");
             (latest_state.block.clone(), latest_state.state.clone())
         };
         #[cfg(feature = "dev")]
@@ -159,12 +166,12 @@ impl InmemoryTransactionTemporaryStorage {
         }
 
         let latest = self.latest_block.read();
-        let block = &latest.as_ref()?.block;
-        let (index, _, execution) = block.transactions.get_full(&hash)?;
-        let first_log_index: u64 = block.transactions.values().take(index).map(|tx| tx.logs().len() as u64).sum();
+        let (block, block_hash) = latest.as_ref()?;
+        let (index, _, execution) = block.block.transactions.get_full(&hash)?;
+        let first_log_index: u64 = block.block.transactions.values().take(index).map(|tx| tx.logs().len() as u64).sum();
         Some(TransactionStage::Mined(TransactionMined::from_execution(
             execution.clone(),
-            block.header.number.hash(),
+            *block_hash,
             (index as u64).into(),
             first_log_index.into(),
         )))
@@ -181,7 +188,7 @@ impl InmemoryTransactionTemporaryStorage {
                 .latest_block
                 .read()
                 .as_ref()
-                .and_then(|latest| latest.state.accounts.get(&address))
+                .and_then(|latest| latest.0.state.accounts.get(&address))
                 .map(|account| account.clone().to_account(address)),
         }
     }
@@ -193,7 +200,7 @@ impl InmemoryTransactionTemporaryStorage {
                 .latest_block
                 .read()
                 .as_ref()
-                .and_then(|latest| latest.state.slots.get(&(address, index)).map(|value| Slot::new(index, *value.value()))),
+                .and_then(|latest| latest.0.state.slots.get(&(address, index)).map(|value| Slot::new(index, *value.value()))),
         }
     }
 
@@ -208,7 +215,7 @@ impl InmemoryTransactionTemporaryStorage {
         }
         let latest_block = self.latest_block.read();
         if let Some(latest_block) = latest_block.as_ref() {
-            addresses.retain(|address| !latest_block.state.accounts.contains_key(address));
+            addresses.retain(|address| !latest_block.0.state.accounts.contains_key(address));
         }
     }
 
@@ -223,7 +230,7 @@ impl InmemoryTransactionTemporaryStorage {
         }
         let latest_block = self.latest_block.read();
         if let Some(latest_block) = latest_block.as_ref() {
-            slot_keys.retain(|slot_key| !latest_block.state.slots.contains_key(slot_key));
+            slot_keys.retain(|slot_key| !latest_block.0.state.slots.contains_key(slot_key));
         }
     }
 
@@ -284,9 +291,9 @@ impl InmemoryTransactionTemporaryStorage {
     // Global state
     // -------------------------------------------------------------------------
     #[cfg(feature = "dev")]
-    pub fn reset(&self) {
+    pub fn reset(&self, parent_hash: Hash) {
         let mut pending = self.pending_block.write();
-        pending.reset();
+        pending.reset(parent_hash);
         pending.journal = self
             .with_journal
             .load(Ordering::Relaxed)

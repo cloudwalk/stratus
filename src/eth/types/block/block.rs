@@ -1,7 +1,7 @@
 use alloy_primitives::B256;
 use alloy_rpc_types_eth::BlockTransactions;
-use alloy_trie::root::ordered_trie_root;
 use display_json::DebugAsJson;
+use indexmap::IndexMap;
 use itertools::Itertools;
 
 use crate::alias::AlloyBlockAlloyTransaction;
@@ -10,12 +10,12 @@ use crate::alias::AlloyTransaction;
 use crate::alias::JsonValue;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::types::BlockHeader;
+use crate::eth::types::BlockInfo;
 use crate::eth::types::BlockNumber;
 use crate::eth::types::Hash;
 use crate::eth::types::Index;
 use crate::eth::types::LogMessage;
 use crate::eth::types::PendingBlock;
-use crate::eth::types::Size;
 use crate::eth::types::TransactionMined;
 use crate::eth::types::UnixTime;
 use crate::ext::to_json_value;
@@ -29,16 +29,21 @@ pub struct Block {
 
 impl Block {
     /// Creates a new block with the given number and timestamp.
-    pub fn new(number: BlockNumber, timestamp: UnixTime) -> Self {
-        Self {
-            header: BlockHeader::new(number, timestamp),
-            transactions: Vec::new(),
-        }
+    pub fn new(header: BlockHeader, transactions: Vec<TransactionMined>) -> Self {
+        Self { header, transactions }
     }
 
     /// Constructs an empty genesis block.
     pub fn genesis() -> Block {
-        Block::new(BlockNumber::ZERO, UnixTime::from(1702568764))
+        PendingBlock {
+            header: BlockInfo {
+                number: BlockNumber::ZERO,
+                timestamp: UnixTime::from(1702568764).into(),
+            },
+            parent_hash: Hash::ZERO,
+            transactions: IndexMap::new(),
+        }
+        .into()
     }
 
     /// Serializes itself to JSON-RPC block format with full transactions included.
@@ -83,34 +88,35 @@ impl Block {
         }
         log_messages
     }
-
-    fn calculate_transaction_root(&mut self) {
-        if !self.transactions.is_empty() {
-            let transactions_hashes: Vec<B256> = self.transactions.iter().map(|x| x.info.hash).map(B256::from).collect();
-            self.header.transactions_root = ordered_trie_root(&transactions_hashes).into();
-        }
-    }
 }
 
 impl From<PendingBlock> for Block {
     fn from(value: PendingBlock) -> Self {
-        let mut block = Block::new(value.header.number, *value.header.timestamp);
+        let mut block_header = BlockHeader::new(
+            value.header.number,
+            value.compute_hash(),
+            value.parent_hash,
+            value.tx_root(),
+            *value.header.timestamp,
+            (value.transactions.len() as u64).into(),
+        );
+
         let txs: Vec<TransactionExecution> = value.transactions.into_values().collect();
-        block.transactions.reserve(txs.len());
-        block.header.size = Size::from(txs.len() as u64);
+        let mut transactions = Vec::with_capacity(txs.len());
 
         let mut log_index = Index::ZERO;
         for (tx_idx, execution) in txs.into_iter().enumerate() {
             let log_count = execution.output.logs.len() as u64;
-            let transaction_mined = TransactionMined::from_execution(execution, block.hash(), (tx_idx as u64).into(), log_index);
-            block.header.gas_used += transaction_mined.execution.output.gas_used;
-            block.transactions.push(transaction_mined);
+            let transaction_mined = TransactionMined::from_execution(execution, block_header.hash, (tx_idx as u64).into(), log_index);
+            block_header.gas_used += transaction_mined.execution.output.gas_used;
+            for log in transaction_mined.logs() {
+                block_header.bloom.accrue_log(log);
+            }
+            transactions.push(transaction_mined);
             log_index += Index(log_count);
         }
 
-        Self::calculate_transaction_root(&mut block);
-
-        block
+        Block::new(block_header, transactions)
     }
 }
 
