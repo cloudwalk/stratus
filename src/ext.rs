@@ -18,7 +18,6 @@ use tokio::signal::unix::signal;
 use tokio::sync::watch::error::RecvError;
 
 use crate::GlobalState;
-use crate::infra::tracing::info_task_spawn;
 use crate::log_and_err;
 
 // -----------------------------------------------------------------------------
@@ -280,17 +279,6 @@ pub async fn traced_sleep(duration: Duration, _: SleepReason) {
     tokio::time::sleep(duration).await;
 }
 
-/// Spawns an async Tokio task with a name to be displayed in tokio-console.
-#[track_caller]
-#[allow(clippy::expect_used)]
-pub fn spawn<T>(name: &str, task: impl std::future::Future<Output = T> + Send + 'static) -> tokio::task::JoinHandle<T>
-where
-    T: Send + 'static,
-{
-    info_task_spawn(name);
-    tokio::task::spawn(task)
-}
-
 /// Spawns a thread with the given name. Thread has access to Tokio current runtime.
 #[allow(clippy::expect_used)]
 #[track_caller]
@@ -298,8 +286,6 @@ pub fn spawn_thread<T>(name: &str, task: impl FnOnce() -> T + Send + 'static) ->
 where
     T: Send + 'static,
 {
-    info_task_spawn(name);
-
     let runtime = tokio::runtime::Handle::current();
     std::thread::Builder::new()
         .name(name.into())
@@ -323,7 +309,7 @@ pub async fn spawn_signal_handler() -> anyhow::Result<()> {
         Err(e) => return log_and_err!(reason = e, "failed to init SIGINT watcher"),
     };
 
-    spawn("sys::signal_handler", async move {
+    tokio::task::spawn(async move {
         select! {
             _ = sigterm.recv() => {
                 GlobalState::shutdown_from(TASK_NAME, "received SIGTERM");

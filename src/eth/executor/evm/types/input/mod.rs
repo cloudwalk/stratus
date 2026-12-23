@@ -9,6 +9,10 @@ pub mod inspector;
 pub mod transaction_execution;
 
 pub trait EvmInput: Default + Clone {
+    /// Whether executions of this input follow the call profile: they use the call gas limit and
+    /// skip the nonce, EIP-3607 and chain-id checks; transaction inputs enforce them.
+    const IS_CALL: bool;
+
     fn target_state(&self) -> TargetState;
 
     fn metrics_context(&self) -> ExecutionMetricsContext;

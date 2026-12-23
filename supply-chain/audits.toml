@@ -1811,6 +1811,12 @@ criteria = "safe-to-deploy"
 delta = "0.1.3 -> 0.2.0"
 notes = "Diff is pure safe-Rust churn: digest 0.10->0.11 update, edition 2024/MSRV 1.85 bump, type-alias->newtype refactor, added alloc/zeroize features and SerializableState impl. lib.rs carries #![no_std] and #![forbid(unsafe_code)]; grep of lib.rs, block_api.rs, and c128/c160/c256/c320.rs finds no unsafe/extern/transmute/as_ptr/from_raw/asm/std::process/net/fs/env/build.rs. Cargo.toml sets build=false. "
 
+[[audits.rocksdb]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi)"
+criteria = "safe-to-deploy"
+delta = "0.24.0 -> 0.25.0"
+notes = "Reviewed 0.24.0->0.25.0 (44 files, ~2.5k insertions). Memory-leak fixes dominate the unsafe surface: error paths of set_comparator/set_compaction_filter/get_options_from_string/create_cf now destroy their C objects through new OwnedComparator/OwnedCompactionFilter/OwnedColumnFamily wrappers (unsafe impl Send on RocksDB option objects, which are thread-safe to share per upstream semantics), and the backup-engine and column-family-metadata leaks are fixed. ffi_util error_message is split into from_cstr_and_free so every RocksDB error string is now freed, and the ffi_try macro is rewritten around convert_rocksdb_error with unchanged semantics. to_cpath preserves non-UTF-8 path bytes on Unix via OsStrExt (lossy fallback elsewhere). slice_transform drops the InRange callback slot removed from the RocksDB 11 C API. New raw_ptr.rs AsRawPtr trait is gated behind the raw-ptr feature (disabled here). TransactionDB gains checkpoint/flush wrappers mirroring the audited DB ones, DBRawIterator gains a timestamp() accessor returning Option<&[u8]> behind a checked from_utf8, statistics enums regenerate for RocksDB 11.8.1 (new by-name variants), and the remainder is mechanical cast::<T>() rewrites, docs, and CI. Matches the upstream CHANGELOG entry."
+
 [[audits.rsa]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
@@ -1846,6 +1852,12 @@ who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
 criteria = "safe-to-deploy"
 version = "0.2.3"
 notes = "Tiny crate (~340 LOC, no build.rs) that runs `rustc -vV` via std::process::Command and parses output. Only env access is reading RUSTC (Cargo convention). No unsafe, no FFI, no transmute, no network, no filesystem access. Command execution with fixed args is the crate's advertised purpose. No new/expanded unsafe/FFI/build.rs/network/fs/env/data-exposure concerns."
+
+[[audits.rustflags]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi)"
+criteria = "safe-to-deploy"
+version = "0.1.7"
+notes = "Full audit of 0.1.7 (first use in this graph, build-dep of librocksdb-sys): pure parser over CARGO_ENCODED_RUSTFLAGS/RUSTFLAGS by dtolnay; no FFI, no I/O, reads only those env vars. The only unsafe is string.rs's repr(transparent) EnvStr newtype cast over OsStr plus OsStr::from_encoded_bytes_unchecked on slices whose UTF-8 boundaries are asserted in the Index impl; parse.rs/render.rs are plain byte and string handling."
 
 [[audits.rustls-platform-verifier]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.2)"
@@ -2050,11 +2062,23 @@ criteria = "safe-to-deploy"
 delta = "0.6.0+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7 -> 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7"
 notes = "Reviewed 0.6.0+... -> 0.6.1+...: build.rs now funnels make invocations through helper honoring CARGO_MAKEFLAGS and only changes logging; new override_allocator feature wires #[used] statics (or zone ctor on apple) to keep malloc/free symbol overrides linked, drawing from existing externs; added tests for malloc_conf and override interop. No new FFI definitions or unsafe behavior beyond these references."
 
+[[audits.tikv-jemalloc-sys]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi)"
+criteria = "safe-to-deploy"
+delta = "0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7 -> 0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8"
+notes = "Reviewed 0.6.1->0.7.1: Rust-side changes are build.rs and lib.rs only. build.rs now sources CFLAGS/LDFLAGS/CPPFLAGS/CC from the cc crate helpers (cc_env/cflags_env, honoring sccache wrappers and externally set LDFLAGS/CPPFLAGS), adds the profiling_libunwind feature (--enable-prof-libunwind plus an explicit libunwind link on non-apple/non-windows), deletes the build dir after install, links from out_dir instead of build_dir, prepends CARGO_MAKEFLAGS before MAKEFLAGS, and maps gnullvm/riscv64a23 targets. lib.rs adds free_sized/free_aligned_sized extern declarations. The remaining ~450 changed files are the vendored jemalloc submodule bump 5.3.0->5.3.1 (upstream patch release). No new unsafe Rust beyond the pre-existing externs."
+
 [[audits.tikv-jemallocator]]
 who = "gabriel-aranha-cw <gabriel.aranha@cloudwalk.io>"
 criteria = "safe-to-deploy"
 delta = "0.6.0 -> 0.6.1"
 notes = "Reviewed 0.6.0->0.6.1: crate restructured but runtime logic unchanged aside from cfg align tables (mipsel/powerpc64le now use 16 byte max_align); added tests/background thread docs and new wrapper features mapping to sys crate; no new unsafe and allocator paths still delegate to ffi."
+
+[[audits.tikv-jemallocator]]
+who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi)"
+criteria = "safe-to-deploy"
+delta = "0.6.1 -> 0.7.0"
+notes = "Reviewed 0.6.1->0.7.0: sys dep bumped 0.6.1->0.7.0, new profiling_libunwind feature mapping to the sys crate, riscv32 added to the ALIGNOF_MAX_ALIGN_T cfg table, tikv-jemalloc-ctl dev-dep dropped, new malloc/free_sized/aligned_alloc lines in the ffi test. No changes to allocator logic or unsafe paths."
 
 [[audits.time]]
 who = "Daniel Freire <daniel.freire@cloudwalk.io> (audited by pi with glm-5.3)"

@@ -2,7 +2,6 @@ mod session;
 pub mod types;
 mod util;
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use alloy_consensus::transaction::TransactionInfo;
@@ -24,7 +23,6 @@ use revm_inspectors::tracing::TracingInspector;
 use revm_inspectors::tracing::TracingInspectorConfig;
 use revm_inspectors::tracing::js::JsInspector;
 use session::RevmSession;
-pub use types::EvmKind;
 pub use types::GeneralRevm;
 use util::default_trace;
 use util::enhance_trace_with_decoded_errors;
@@ -34,9 +32,11 @@ use crate::eth::executor::ExecutionResult;
 use crate::eth::executor::ExecutorConfig;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::executor::TransactionExecutionInput;
+use crate::eth::executor::config::EvmConfig;
 use crate::eth::executor::evm::types::EvmInput;
 use crate::eth::executor::evm::types::InspectorInput;
 use crate::eth::executor::evm::util::EvmExt;
+use crate::eth::executor::evm::util::apply_input_profile;
 use crate::eth::executor::evm::util::create_evm;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::storage::StorageError;
@@ -48,47 +48,43 @@ use crate::eth::types::TargetState;
 pub type RevmResultAndState = ExecResultAndState<RevmExecResult>;
 
 /// Implementation of EVM using [`revm`](https://crates.io/crates/revm).
-pub struct Evm<Input: EvmInput> {
+pub struct Evm {
     evm: GeneralRevm<RevmSession>,
-    kind: EvmKind,
-    max_gas_limit: u64,
-    _input_type: PhantomData<Input>,
+
+    /// Executor EVM settings, kept so inspections can reexecute transactions at the transaction limit.
+    evm_config: EvmConfig,
 }
 
-impl<Input: EvmInput> Evm<Input> {
+impl Evm {
     /// Creates a new instance of the Evm.
-    pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig, kind: EvmKind) -> Self {
+    pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
         tracing::info!(?config, "creating revm");
 
-        // configure revm
         let chain_id = config.executor_chain_id;
 
-        // the inspector reexecutes and traces mined transactions, so it follows the transaction limit
-        let max_gas_limit = match kind {
-            EvmKind::Transaction | EvmKind::Inspect => config.evm.transaction_max_gas_limit,
-            EvmKind::CallPast | EvmKind::CallPresent => config.evm.call_max_gas_limit,
-        };
-
         Self {
-            evm: create_evm(chain_id, config.evm.spec, RevmSession::new(storage), kind),
-            kind,
-            max_gas_limit,
-            _input_type: PhantomData,
+            evm: create_evm(chain_id, config.evm.spec, RevmSession::new(storage)),
+            evm_config: config.evm,
         }
     }
 
     /// Execute a transaction that deploys a contract or call a contract function.
-    pub fn execute(&mut self, input: Input) -> Result<(RevmResultAndState, ExecutionMetrics), StratusError> {
+    pub fn execute<Input: EvmInput>(&mut self, input: Input) -> Result<(RevmResultAndState, ExecutionMetrics), StratusError> {
         let metrics_context = input.metrics_context();
 
-        // configure session
+        apply_input_profile(&mut self.evm, Input::IS_CALL);
+        let gas_limit = if Input::IS_CALL {
+            self.evm_config.call_max_gas_limit
+        } else {
+            self.evm_config.transaction_max_gas_limit
+        };
+
         self.evm.journaled_state.database.reset(input.target_state());
-        input.fill_env(&mut self.evm, self.max_gas_limit);
+        input.fill_env(&mut self.evm, gas_limit);
 
         let tx = std::mem::take(&mut self.evm.tx);
         let evm_result = self.evm.transact(tx);
 
-        // extract results
         let session = &mut self.evm.journaled_state.database;
         let storage_metrics = std::mem::take(&mut session.metrics);
 
@@ -100,9 +96,7 @@ impl<Input: EvmInput> Evm<Input> {
                 (execution, metrics)
             })
     }
-}
 
-impl Evm<TransactionExecutionInput> {
     /// Execute a transaction using a tracer.
     pub fn inspect(&mut self, input: InspectorInput) -> Result<GethTrace, StratusError> {
         let InspectorInput {
@@ -157,7 +151,8 @@ impl Evm<TransactionExecutionInput> {
         let spec = self.evm.cfg.spec;
 
         let mut cache_db = CacheDB::new(&self.evm.journaled_state.database);
-        let mut evm = create_evm(inspect_input.chain_id.unwrap_or_default().into(), spec, &mut cache_db, self.kind);
+        let mut evm = create_evm(inspect_input.chain_id.unwrap_or_default().into(), spec, &mut cache_db);
+        apply_input_profile(&mut evm, true);
 
         // Execute all transactions before target tx_hash
         for tx in block.transactions.into_iter() {
@@ -166,8 +161,7 @@ impl Evm<TransactionExecutionInput> {
             }
             let tx_input: TransactionExecutionInput = tx.execution.input;
 
-            // Configure EVM state
-            evm.fill_env(tx_input, self.max_gas_limit);
+            evm.fill_env(tx_input, self.evm_config.transaction_max_gas_limit);
             let tx = std::mem::take(&mut evm.tx);
             evm.transact_commit(tx)?;
         }
@@ -176,7 +170,7 @@ impl Evm<TransactionExecutionInput> {
             GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FourByteTracer) => {
                 let mut inspector = FourByteInspector::default();
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 evm_with_inspector.inspect_tx(tx)?;
                 FourByteFrame::from(&inspector).into()
@@ -185,7 +179,7 @@ impl Evm<TransactionExecutionInput> {
                 let call_config = opts.tracer_config.into_call_config()?;
                 let mut inspector = TracingInspector::new(TracingInspectorConfig::from_geth_call_config(&call_config));
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 let res = evm_with_inspector.inspect_tx(tx)?;
                 let mut trace = inspector.geth_builder().geth_call_traces(call_config, res.result.tx_gas_used()).into();
@@ -196,7 +190,7 @@ impl Evm<TransactionExecutionInput> {
                 let prestate_config = opts.tracer_config.into_pre_state_config()?;
                 let mut inspector = TracingInspector::new(TracingInspectorConfig::from_geth_prestate_config(&prestate_config));
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 let res = evm_with_inspector.inspect_tx(tx)?;
 
@@ -207,7 +201,7 @@ impl Evm<TransactionExecutionInput> {
                 let mux_config = opts.tracer_config.into_mux_config()?;
                 let mut inspector = MuxInspector::try_from_config(mux_config).map_err(|e| anyhow!(e))?;
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 let res = evm_with_inspector.inspect_tx(tx)?;
                 inspector.try_into_mux_frame(&res, &cache_db, tx_info)?.into()
@@ -216,7 +210,7 @@ impl Evm<TransactionExecutionInput> {
                 let flat_call_config = opts.tracer_config.into_flat_call_config()?;
                 let mut inspector = TracingInspector::new(TracingInspectorConfig::from_flat_call_config(&flat_call_config));
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 let res = evm_with_inspector.inspect_tx(tx)?;
                 inspector
@@ -228,7 +222,7 @@ impl Evm<TransactionExecutionInput> {
             GethDebugTracerType::JsTracer(code) => {
                 let mut inspector = JsInspector::new(code, opts.tracer_config.into_json()).map_err(|e| anyhow!(e.to_string()))?;
                 let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.max_gas_limit);
+                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
                 let tx = std::mem::take(&mut evm_with_inspector.tx);
                 let block = std::mem::take(&mut evm_with_inspector.block);
                 let res = evm_with_inspector.inspect_tx(tx.clone())?;
