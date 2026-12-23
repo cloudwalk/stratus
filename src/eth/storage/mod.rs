@@ -105,7 +105,7 @@ mod tests {
 
             let (block, block_changes) = self.finish_pending_block(None);
             let block_number = block.header.number;
-            self.save_block(block.into(), block_changes).expect("save block");
+            self.save_block(block, block_changes).expect("save block");
             block_number
         }
 
@@ -125,6 +125,8 @@ mod tests {
                 1024,
             )
             .expect("Failed to create RocksPermanentStorage for tests");
+            let (genesis_block, genesis_state) = PermanentStorageConfig::default().genesis_block_and_state().expect("create genesis block");
+            perm.save_block(genesis_block, genesis_state.finalize()).expect("save genesis block");
             let temp = InMemoryTemporaryStorage::from_perm_storage(&perm).expect("create temporary storage");
 
             let cache = CacheConfig {
@@ -144,15 +146,10 @@ mod tests {
                     rocks_cf_cache: super::permanent::RocksCfCacheConfig::default(),
                     rocks_disable_sync_write: false,
                     rocks_cf_size_metrics_interval: None,
-                    genesis_file: crate::config::GenesisFileConfig::default(),
+                    genesis_path: None,
                     rocks_file_descriptors_limit: 1024,
                 },
             )
-            .inspect(|this| {
-                if !this.has_genesis().unwrap() {
-                    this.mine_block_with_mock_execution(State::default());
-                }
-            })
         }
     }
 

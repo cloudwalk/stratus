@@ -129,9 +129,9 @@ chain_id = 2008
 # blocks_by_timestamp = 2147483648
 # block_changes = 2147483648
 
-# [storage.permanent.genesis]
+# [storage.permanent]
 # Path to the genesis.json file (available with the `dev` feature).
-# path = "config/genesis.local.json"
+# genesis_path = "config/genesis.local.json"
 
 # [importer]
 # External RPC HTTP endpoint to sync blocks with Stratus.

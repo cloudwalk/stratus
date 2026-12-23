@@ -10,7 +10,6 @@ use crate::alias::AlloyTransaction;
 use crate::alias::JsonValue;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::types::BlockHeader;
-use crate::eth::types::BlockInfo;
 use crate::eth::types::BlockNumber;
 use crate::eth::types::Hash;
 use crate::eth::types::Index;
@@ -24,26 +23,14 @@ use crate::ext::to_json_value;
 #[cfg_attr(test, derive(fake::Dummy))]
 pub struct Block {
     pub header: BlockHeader,
-    pub transactions: Vec<TransactionMined>,
+    #[cfg_attr(test, dummy(default))]
+    pub transactions: IndexMap<Hash, TransactionMined>,
 }
 
 impl Block {
     /// Creates a new block with the given number and timestamp.
-    pub fn new(header: BlockHeader, transactions: Vec<TransactionMined>) -> Self {
+    pub fn new(header: BlockHeader, transactions: IndexMap<Hash, TransactionMined>) -> Self {
         Self { header, transactions }
-    }
-
-    /// Constructs an empty genesis block.
-    pub fn genesis() -> Block {
-        PendingBlock {
-            header: BlockInfo {
-                number: BlockNumber::ZERO,
-                timestamp: UnixTime::from(1702568764).into(),
-            },
-            parent_hash: Hash::ZERO,
-            transactions: IndexMap::new(),
-        }
-        .into()
     }
 
     /// Serializes itself to JSON-RPC block format with full transactions included.
@@ -74,11 +61,11 @@ impl Block {
 
     pub fn create_log_messages(&self) -> Vec<LogMessage> {
         let mut log_messages = vec![];
-        for (transaction_index, tx) in self.transactions.iter().enumerate() {
+        for (transaction_index, (hash, tx)) in self.transactions.iter().enumerate() {
             for (idx, log) in tx.logs().iter().enumerate() {
                 log_messages.push(LogMessage {
                     log: log.clone(),
-                    transaction_hash: tx.info.hash,
+                    transaction_hash: *hash,
                     transaction_index: (transaction_index as u64).into(),
                     block_hash: self.hash(),
                     block_number: self.number(),
@@ -90,19 +77,19 @@ impl Block {
     }
 }
 
-impl From<PendingBlock> for Block {
-    fn from(value: PendingBlock) -> Self {
+impl PendingBlock {
+    pub fn into_block(self, hash: Hash, tx_root: Hash) -> Block {
         let mut block_header = BlockHeader::new(
-            value.header.number,
-            value.compute_hash(),
-            value.parent_hash,
-            value.tx_root(),
-            *value.header.timestamp,
-            (value.transactions.len() as u64).into(),
+            self.header.number,
+            hash,
+            self.parent_hash,
+            tx_root,
+            *self.header.timestamp,
+            (self.transactions.len() as u64).into(),
         );
 
-        let txs: Vec<TransactionExecution> = value.transactions.into_values().collect();
-        let mut transactions = Vec::with_capacity(txs.len());
+        let txs: Vec<TransactionExecution> = self.transactions.into_values().collect();
+        let mut transactions = IndexMap::with_capacity(txs.len());
 
         let mut log_index = Index::ZERO;
         for (tx_idx, execution) in txs.into_iter().enumerate() {
@@ -112,7 +99,7 @@ impl From<PendingBlock> for Block {
             for log in transaction_mined.logs() {
                 block_header.bloom.accrue_log(log);
             }
-            transactions.push(transaction_mined);
+            transactions.insert(transaction_mined.info.hash, transaction_mined);
             log_index += Index(log_count);
         }
 
@@ -126,7 +113,7 @@ impl From<PendingBlock> for Block {
 impl From<Block> for AlloyBlockAlloyTransaction {
     fn from(block: Block) -> Self {
         let alloy_block: AlloyBlockAlloyTransaction = block.header.into();
-        let transactions: Vec<AlloyTransaction> = block.transactions.into_iter().map_into().collect();
+        let transactions: Vec<AlloyTransaction> = block.transactions.into_values().map_into().collect();
 
         Self {
             transactions: BlockTransactions::Full(transactions),
@@ -138,7 +125,7 @@ impl From<Block> for AlloyBlockAlloyTransaction {
 impl From<Block> for AlloyBlockB256 {
     fn from(block: Block) -> Self {
         let alloy_block: AlloyBlockB256 = block.header.into();
-        let transaction_hashes: Vec<B256> = block.transactions.into_iter().map(|x| x.info.hash).map(B256::from).collect();
+        let transaction_hashes: Vec<B256> = block.transactions.into_keys().map(B256::from).collect();
 
         Self {
             transactions: BlockTransactions::Hashes(transaction_hashes),

@@ -40,7 +40,7 @@ impl EntityRead for Account {
     }
 
     fn retain_missing_keys(s: &StratusStorage, keys: &mut Vec<Self::Key>) {
-        s.temp.transaction_storage.retain_missing_accounts(keys);
+        s.temp.retain_missing_accounts(keys);
         keys.retain(|address| !s.cache.contains_account(address));
     }
 
@@ -73,7 +73,7 @@ impl EntityRead for Slot {
     }
 
     fn retain_missing_keys(s: &StratusStorage, keys: &mut Vec<Self::Key>) {
-        s.temp.transaction_storage.retain_missing_slots(keys);
+        s.temp.retain_missing_slots(keys);
         keys.retain(|(address, index)| !s.cache.contains_slot(address, index));
     }
 

@@ -567,7 +567,7 @@ mod wire_tests {
         // a big block in the stratus-native format, above the response limits
         let mut block = fake_first::<Block>();
         block.header.number = BlockNumber::from(1u32);
-        block.transactions = fake_list::<TransactionMined>(200);
+        block.transactions = fake_list::<TransactionMined>(200).into_iter().map(|tx| (tx.info.hash, tx)).collect();
         let expected_rocks = BlockRocksdb::from(block);
         let storage = Arc::new(RwLock::new(to_json_value(expected_rocks.clone())));
 
