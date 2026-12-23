@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use parking_lot::RwLock;
-use parking_lot::RwLockUpgradableReadGuard;
 #[cfg(not(feature = "dev"))]
 use parking_lot::RwLockWriteGuard;
 use stratus_metrics::timed;
@@ -90,7 +89,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
 
     pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
-        let pending_block = self.pending_block.upgradable_read();
+        let mut pending_block = self.pending_block.write();
 
         // check conflicts
         if tx.input != pending_block.block.header {
@@ -102,8 +101,6 @@ impl InMemoryTemporaryStorage {
                 actual: Box::new(actual_input),
             });
         }
-
-        let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
 
         if let (Some(journal), Some(record)) = (pending_block.journal.as_mut(), journal_record) {
             let _ = journal.append(record).inspect_err(|err| tracing::error!(?err, "append to journal failed"));
@@ -126,48 +123,36 @@ impl InMemoryTemporaryStorage {
     }
 
     pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
-        let pending_block = self.pending_block.upgradable_read();
+        let mut pending_block = self.pending_block.write();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
         #[cfg(feature = "dev")]
-        let (finished_block, state, block_hash) = {
-            let mut finished_block = pending_block.block.clone();
-            // Update block timestamp only if evm_setNextBlockTimestamp was called,
-            // otherwise keep the original timestamp from pending block creation
-            if UnixTime::evm_set_next_block_timestamp_was_called() {
-                finished_block.header.timestamp = UnixTimeNow::default();
-            }
-            let block_hash = finished_block.compute_hash();
-            (finished_block.into(), pending_block.state.clone(), block_hash)
-        };
-        #[cfg(not(feature = "dev"))]
-        let block_hash = hash_override.unwrap_or_else(|| pending_block.block.compute_hash());
+        if UnixTime::evm_set_next_block_timestamp_was_called() {
+            pending_block.block.header.timestamp = UnixTimeNow::default();
+        }
+
+        let tx_root = pending_block.block.tx_root();
+        let block_hash = pending_block.block.compute_hash(tx_root);
+        let next_parent_hash = hash_override.unwrap_or(block_hash);
 
         let next_state = InMemoryTemporaryStorageState::<PendingBlock>::new(
             pending_block.block.header.number.next_block_number(),
-            block_hash,
+            next_parent_hash,
             self.with_journal.load(Ordering::Relaxed),
         );
 
-        let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
         let mut latest = self.latest_block.write();
 
-        let next_latest = std::mem::replace(&mut *pending_block, next_state);
-        let retired = std::mem::replace(&mut *latest, next_latest.into());
+        let next_latest = std::mem::replace(&mut *pending_block, next_state).into_latest_state(block_hash, tx_root);
 
         drop(pending_block);
 
-        #[cfg(not(feature = "dev"))]
+        let _retired = std::mem::replace(&mut *latest, next_latest);
+
         let (finished_block, state) = {
             let latest = RwLockWriteGuard::<InMemoryTemporaryStorageState<Block>>::downgrade(latest);
-
             (latest.block.clone(), latest.state.clone())
         };
-        #[cfg(feature = "dev")]
-        drop(latest);
-
-        // dropping the retired state removes its journal file and unmaps it, so it happens after the locks are released
-        drop(retired);
 
         (finished_block, state)
     }
@@ -322,10 +307,10 @@ struct InMemoryTemporaryStorageState<T> {
     journal: Option<RollingJournal>,
 }
 
-impl From<InMemoryTemporaryStorageState<PendingBlock>> for InMemoryTemporaryStorageState<Block> {
-    fn from(value: InMemoryTemporaryStorageState<PendingBlock>) -> Self {
-        let block: Block = value.block.into();
-        InMemoryTemporaryStorageState::<Block>::new(block, value.state, value.journal)
+impl InMemoryTemporaryStorageState<PendingBlock> {
+    pub fn into_latest_state(self, hash: Hash, tx_root: Hash) -> InMemoryTemporaryStorageState<Block> {
+        let block = self.block.into_block(hash, tx_root);
+        InMemoryTemporaryStorageState::<Block>::new(block, self.state, self.journal)
     }
 }
 

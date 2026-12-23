@@ -77,18 +77,18 @@ impl Block {
     }
 }
 
-impl From<PendingBlock> for Block {
-    fn from(value: PendingBlock) -> Self {
+impl PendingBlock {
+    pub fn into_block(self, hash: Hash, tx_root: Hash) -> Block {
         let mut block_header = BlockHeader::new(
-            value.header.number,
-            value.compute_hash(),
-            value.parent_hash,
-            value.tx_root(),
-            *value.header.timestamp,
-            (value.transactions.len() as u64).into(),
+            self.header.number,
+            hash,
+            self.parent_hash,
+            tx_root,
+            *self.header.timestamp,
+            (self.transactions.len() as u64).into(),
         );
 
-        let txs: Vec<TransactionExecution> = value.transactions.into_values().collect();
+        let txs: Vec<TransactionExecution> = self.transactions.into_values().collect();
         let mut transactions = IndexMap::with_capacity(txs.len());
 
         let mut log_index = Index::ZERO;
