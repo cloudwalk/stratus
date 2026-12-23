@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use parking_lot::RwLock;
+use parking_lot::RwLockUpgradableReadGuard;
 use parking_lot::RwLockWriteGuard;
 use stratus_metrics::timed;
 
@@ -88,7 +89,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
 
     pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
-        let mut pending_block = self.pending_block.try_write().ok_or(StorageError::TooLate)?;
+        let pending_block = self.pending_block.try_upgradable_read().ok_or(StorageError::TooLate)?;
 
         // check conflicts
         if tx.input != pending_block.block.header {
@@ -100,6 +101,8 @@ impl InMemoryTemporaryStorage {
                 actual: Box::new(actual_input),
             });
         }
+
+        let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
 
         if let (Some(journal), Some(record)) = (pending_block.journal.as_mut(), journal_record) {
             let _ = journal.append(record).inspect_err(|err| tracing::error!(?err, "append to journal failed"));
