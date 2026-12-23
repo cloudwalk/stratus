@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 use indexmap::IndexMap;
 use revm_state::Bytecode;
+use serde::Deserialize;
 use serde::Serialize;
 
 use crate::eth::executor::State;
@@ -65,10 +66,18 @@ pub struct ChainConfig {
 #[derive(Debug, Default, Clone, Serialize, serde::Deserialize)]
 pub struct GenesisAccount {
     pub balance: Wei,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_bytecode")]
     pub code: Option<Bytecode>,
     pub nonce: Nonce,
     pub storage: BTreeMap<SlotIndex, SlotValue>,
+}
+
+fn deserialize_bytecode<'de, D>(deserializer: D) -> Result<Option<Bytecode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let code = Option::<Bytes>::deserialize(deserializer)?;
+    Ok(code.filter(|code| !code.0.is_empty()).map(|code| Bytecode::new_raw(code.0.into())))
 }
 
 impl From<BTreeMap<Address, GenesisAccount>> for State<Complete> {
@@ -174,5 +183,52 @@ impl Default for GenesisConfig {
             gasUsed: Gas::default(),
             parentHash: Hash::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::GenesisConfig;
+
+    #[test]
+    fn loads_genesis_file_with_raw_hex_code() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("genesis.json");
+        fs::write(
+            &path,
+            r#"{
+                "config": {"chainId": 2008},
+                "nonce": "0x0000000000000000",
+                "timestamp": 0,
+                "extraData": "0x",
+                "gasLimit": "0x5f5e100",
+                "difficulty": "0x0",
+                "coinbase": "0x00000000000000000000000000000000000000ff",
+                "alloc": {
+                    "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266": {
+                        "balance": "0xffffffffffffffff",
+                        "nonce": "0x0",
+                        "code": "0x6080604052600080fd",
+                        "storage": {}
+                    }
+                },
+                "number": "0x0",
+                "gasUsed": "0x0",
+                "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+            }"#,
+        )
+        .unwrap();
+
+        let genesis = GenesisConfig::load(&path).unwrap();
+        let account = genesis.alloc.values().next().unwrap();
+
+        assert_eq!(
+            account.code.as_ref().unwrap().original_byte_slice(),
+            &[0x60, 0x80, 0x60, 0x40, 0x52, 0x60, 0x00, 0x80, 0xfd]
+        );
     }
 }

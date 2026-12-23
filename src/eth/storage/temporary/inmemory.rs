@@ -134,12 +134,11 @@ impl InMemoryTemporaryStorage {
         }
 
         let tx_root = pending_block.block.tx_root();
-        let block_hash = pending_block.block.compute_hash(tx_root);
-        let next_parent_hash = hash_override.unwrap_or(block_hash);
+        let block_hash = hash_override.unwrap_or_else(|| pending_block.block.compute_hash(tx_root));
 
         let next_state = InMemoryTemporaryStorageState::<PendingBlock>::new(
             pending_block.block.header.number.next_block_number(),
-            next_parent_hash,
+            block_hash,
             self.with_journal.load(Ordering::Relaxed),
         );
 
