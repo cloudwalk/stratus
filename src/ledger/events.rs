@@ -268,7 +268,7 @@ pub fn transaction_to_events(block_timestamp: UnixTime, tx: Cow<TransactionMined
                 tracing::error!(?tx.info.hash, "bug: transaction emitting transfers must have the contract address");
                 Address::ZERO
             }),
-            function_id: tx.input.data[0..4].try_into().unwrap_or_else(|_| {
+            function_id: tx.input.data.get(0..4).and_then(|s| s.try_into().ok()).unwrap_or_else(|| {
                 tracing::error!(?tx.info.hash, "bug: transaction emitting transfers must have the 4-byte signature");
                 [0; 4]
             }),
