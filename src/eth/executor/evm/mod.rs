@@ -155,7 +155,7 @@ impl Evm {
         apply_input_profile(&mut evm, true);
 
         // Execute all transactions before target tx_hash
-        for tx in block.transactions.into_iter() {
+        for tx in block.transactions.into_values() {
             if tx.info.hash == tx_hash {
                 break;
             }
