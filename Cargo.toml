@@ -102,7 +102,7 @@ reqwest = { version = "=0.12.24", features = ["json"] }
 tower = "=0.5.3"
 tower-http = { version = "=0.7.0", features = ["cors"] }
 http = "=1.4.2"
-http-body = "=1.0.1"
+http-body = "=1.1.0"
 http-body-util = "=0.1.3"
 bytes = "=1.11.1"
 
