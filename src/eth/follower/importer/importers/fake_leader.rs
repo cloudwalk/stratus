@@ -71,7 +71,7 @@ impl ImporterWorker for FakeLeaderWorker {
             expected_block
         };
 
-        if mined_block != expected_block {
+        if *mined_block != expected_block {
             tracing::error!(?mined_block, ?expected_block, "block mismatch between leader and fake leader");
             bail!("block mismatch between leader and fake leader")
         }

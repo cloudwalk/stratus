@@ -51,7 +51,7 @@ impl ImporterWorker for ReexecutionWorker {
         let (mut mined_block, changes) = self.miner.mine_local(Some(block.hash()));
         tracing::info!(number = %mined_block.number(), "mined imported block");
 
-        mined_block.header.bloom = block.header.bloom;
+        Arc::make_mut(&mut mined_block).header.bloom = block.header.bloom;
 
         if let Err(e) = compare_with_imported(&mined_block, &block) {
             let message = GlobalState::shutdown_from(TASK_NAME, "imported block mismatch between leader and follower");

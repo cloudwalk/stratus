@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use stratus_metrics::timed;
 use tracing::Span;
@@ -263,7 +264,7 @@ impl StratusStorage {
     }
 
     #[timed(storage_finish_pending_block)]
-    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("storage::finish_pending_block", block_number = tracing::field::Empty).entered();
 
@@ -275,7 +276,7 @@ impl StratusStorage {
 
     /// Save the block and apply changes. This function acquires a write lock to the latest state lock.
     #[timed(storage_save_block, labels(storage = label::PERM, tens_of_millions_gas_used = |block| block.header.gas_used.as_u64() / 10_000_000))]
-    fn commit_changes(&self, block: Block, changes: State<Complete>) -> Result<(), StorageError> {
+    fn commit_changes(&self, block: &Block, changes: State<Complete>) -> Result<(), StorageError> {
         let block_number = block.number();
 
         let mut guard = self.latest_state_lock.write();
@@ -289,7 +290,7 @@ impl StratusStorage {
         Ok(())
     }
 
-    pub fn save_block(&self, block: Block, changes: State<Complete>) -> Result<(), StorageError> {
+    pub fn save_block(&self, block: &Block, changes: State<Complete>) -> Result<(), StorageError> {
         let block_number = block.number();
 
         #[cfg(feature = "tracing")]
@@ -500,7 +501,7 @@ impl StratusStorage {
         self.temp.reset(genesis_block.clone());
 
         // Save the genesis block
-        self.save_block(genesis_block, genesis_state)?;
+        self.save_block(&genesis_block, genesis_state)?;
 
         // block number
         self.set_mined_block_number(BlockNumber::ZERO);

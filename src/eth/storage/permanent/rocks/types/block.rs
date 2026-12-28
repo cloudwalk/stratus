@@ -23,6 +23,12 @@ pub struct BlockRocksdb {
 
 impl From<Block> for BlockRocksdb {
     fn from(item: Block) -> Self {
+        Self::from(&item)
+    }
+}
+
+impl From<&Block> for BlockRocksdb {
+    fn from(item: &Block) -> Self {
         BlockRocksdb {
             header: BlockHeaderRocksdb {
                 number: BlockNumberRocksdb::from(item.header.number),
@@ -34,7 +40,7 @@ impl From<Block> for BlockRocksdb {
                 timestamp: item.header.timestamp.into(),
                 parent_hash: HashRocksdb::from(item.header.parent_hash),
                 author: AddressRocksdb::from(item.header.author),
-                extra_data: item.header.extra_data.into(),
+                extra_data: item.header.extra_data.clone().into(),
                 miner: AddressRocksdb::from(item.header.miner),
                 difficulty: item.header.difficulty.into(),
                 receipts_root: HashRocksdb::from(item.header.receipts_root),
@@ -44,7 +50,7 @@ impl From<Block> for BlockRocksdb {
                 total_difficulty: item.header.total_difficulty.into(),
                 nonce: item.header.nonce.into(),
             },
-            transactions: item.transactions.into_values().map(TransactionMinedRocksdb::from).collect(),
+            transactions: item.transactions.values().map(TransactionMinedRocksdb::from).collect(),
         }
     }
 }

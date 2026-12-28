@@ -105,7 +105,7 @@ mod tests {
 
             let (block, block_changes) = self.finish_pending_block(None);
             let block_number = block.header.number;
-            self.save_block(block, block_changes).expect("save block");
+            self.save_block(&block, block_changes).expect("save block");
             block_number
         }
 
@@ -126,7 +126,7 @@ mod tests {
             )
             .expect("Failed to create RocksPermanentStorage for tests");
             let (genesis_block, genesis_state) = PermanentStorageConfig::default().genesis_block_and_state().expect("create genesis block");
-            perm.save_block(genesis_block, genesis_state.finalize()).expect("save genesis block");
+            perm.save_block(&genesis_block, genesis_state.finalize()).expect("save genesis block");
             let temp = InMemoryTemporaryStorage::from_perm_storage(&perm).expect("create temporary storage");
 
             let cache = CacheConfig {

@@ -127,7 +127,7 @@ impl PermanentStorageConfig {
 
         if !perm_storage.has_genesis()? {
             let (genesis_block, genesis_state) = self.genesis_block_and_state()?;
-            perm_storage.save_block(genesis_block, genesis_state.finalize())?;
+            perm_storage.save_block(&genesis_block, genesis_state.finalize())?;
         }
 
         Ok(perm_storage)

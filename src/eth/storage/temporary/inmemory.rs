@@ -1,5 +1,6 @@
 //! In-memory temporary storage.
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -44,7 +45,7 @@ use crate::eth::types::Wei;
 #[derive(Debug)]
 pub struct InMemoryTemporaryStorage {
     pending_block: RwLock<InMemoryTemporaryStorageState<PendingBlock>>,
-    latest_block: RwLock<InMemoryTemporaryStorageState<Block>>,
+    latest_block: RwLock<InMemoryTemporaryStorageState<Arc<Block>>>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
@@ -53,7 +54,7 @@ impl InMemoryTemporaryStorage {
     pub fn new(block_number: BlockNumber, latest_block: Block) -> Self {
         Self {
             pending_block: RwLock::new(InMemoryTemporaryStorageState::<PendingBlock>::new(block_number, latest_block.hash(), false)),
-            latest_block: RwLock::new(InMemoryTemporaryStorageState::<Block>::new(latest_block, State::default(), None)),
+            latest_block: RwLock::new(InMemoryTemporaryStorageState::<Arc<Block>>::new(latest_block, State::default(), None)),
             with_journal: AtomicBool::new(false),
         }
     }
@@ -124,7 +125,7 @@ impl InMemoryTemporaryStorage {
         pending_block.journal = InMemoryTemporaryStorageState::create_journal(pending_block.block.header);
     }
 
-    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
+    pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {
         let mut pending_block = self.pending_block.write();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
@@ -144,15 +145,15 @@ impl InMemoryTemporaryStorage {
 
         let mut latest = self.latest_block.write();
 
-        let next_latest = std::mem::replace(&mut *pending_block, next_state).into_latest_state(block_hash, tx_root);
+        let next_latest = std::mem::replace(&mut *pending_block, next_state);
 
         drop(pending_block);
 
-        let _retired = std::mem::replace(&mut *latest, next_latest);
+        let _retired = std::mem::replace(&mut *latest, next_latest.into_latest_state(block_hash, tx_root));
 
         let (finished_block, state) = {
-            let latest = RwLockWriteGuard::<InMemoryTemporaryStorageState<Block>>::downgrade(latest);
-            (latest.block.clone(), latest.state.clone())
+            let latest = RwLockWriteGuard::<InMemoryTemporaryStorageState<Arc<Block>>>::downgrade(latest);
+            (Arc::clone(&latest.block), latest.state.clone())
         };
 
         (finished_block, state)
@@ -293,7 +294,7 @@ impl InMemoryTemporaryStorage {
             .then(|| InMemoryTemporaryStorageState::create_journal(pending.block.header))
             .flatten();
 
-        *self.latest_block.write() = InMemoryTemporaryStorageState::<Block>::new(parent_block, State::default(), None);
+        *self.latest_block.write() = InMemoryTemporaryStorageState::<Arc<Block>>::new(parent_block, State::default(), None);
     }
 }
 
@@ -309,15 +310,19 @@ struct InMemoryTemporaryStorageState<T> {
 }
 
 impl InMemoryTemporaryStorageState<PendingBlock> {
-    pub fn into_latest_state(self, hash: Hash, tx_root: Hash) -> InMemoryTemporaryStorageState<Block> {
+    pub fn into_latest_state(self, hash: Hash, tx_root: Hash) -> InMemoryTemporaryStorageState<Arc<Block>> {
         let block = self.block.into_block(hash, tx_root);
-        InMemoryTemporaryStorageState::<Block>::new(block, self.state, self.journal)
+        InMemoryTemporaryStorageState::<Arc<Block>>::new(block, self.state, self.journal)
     }
 }
 
-impl InMemoryTemporaryStorageState<Block> {
+impl InMemoryTemporaryStorageState<Arc<Block>> {
     pub fn new(block: Block, state: State<Complete>, journal: Option<RollingJournal>) -> Self {
-        Self { block, state, journal }
+        Self {
+            block: Arc::new(block),
+            state,
+            journal,
+        }
     }
 }
 
