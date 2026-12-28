@@ -6,7 +6,7 @@ export RUST_BACKTRACE := env("RUST_BACKTRACE", "0")
 export CARGO_COMMAND := env("CARGO_COMMAND", "")
 
 # Global arguments that can be passed to receipts.
-nightly_flag := if env("NIGHTLY", "") =~ "(true|1)" { "+nightly-2026-05-08" } else { "" }
+nightly_flag := if env("NIGHTLY", "") =~ "(true|1)" { "+nightly-2026-12-22" } else { "" }
 release_flag := if env("RELEASE", "") =~ "(true|1)" { "--release" } else { "" }
 profile_flag := if env("STRATUS_PROFILE", "") != "" { "--profile " + env("STRATUS_PROFILE", "") } else { "" }
 kafka_bootstrap_servers := env("E2E_KAFKA_BOOTSTRAP_SERVERS", "localhost:29092")
@@ -63,7 +63,7 @@ doc nightly-version="":
 
 # Stratus: Lint and format code
 lint:
-    @just _lint -2026-05-08
+    @just _lint -2026-12-22
 
 # Stratus: Lint and check code formatting
 lint-check nightly-version="" clippy-flags="-D warnings -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic":
