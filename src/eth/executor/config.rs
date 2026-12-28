@@ -85,7 +85,7 @@ impl PoolConfig {
 
 #[derive(Parser, DebugAsJson, Clone, Copy, serde::Serialize)]
 pub struct EvmConfig {
-    #[arg(id = "executor.evm.spec", long = "executor-evm-spec", default_value = "Prague", value_parser = parse_spec)]
+    #[arg(id = "executor.evm.spec", long = "executor-evm-spec", default_value = "Osaka", value_parser = parse_spec)]
     #[serde(with = "spec_id_serde")]
     pub spec: SpecId,
 
@@ -116,7 +116,7 @@ impl Default for ExecutorConfig {
             },
             executor_reject_not_contract: true,
             evm: EvmConfig {
-                spec: SpecId::PRAGUE,
+                spec: SpecId::OSAKA,
                 transaction_max_gas_limit: 100_000_000,
                 call_max_gas_limit: 100_000_000,
             },

@@ -118,11 +118,13 @@ impl BlockEnvExt for BlockEnv {
 }
 
 /// Applies an execution profile: call inputs skip the nonce, EIP-3607 and chain-id checks;
-/// transaction inputs enforce them.
-pub fn apply_input_profile<DB: Database, I>(evm: &mut GeneralRevm<DB, I>, is_call: bool) {
+/// transaction inputs enforce them. Also aligns the EIP-7825 transaction gas limit cap with
+/// the configured `max_gas_limit` so executions above 2^24 gas remain allowed when configured.
+pub fn apply_input_profile<DB: Database, I>(evm: &mut GeneralRevm<DB, I>, is_call: bool, max_gas_limit: u64) {
     evm.cfg.tx_chain_id_check = !is_call;
     evm.cfg.disable_nonce_check = is_call;
     evm.cfg.disable_eip3607 = is_call;
+    evm.cfg.tx_gas_limit_cap = Some(max_gas_limit);
 }
 
 /// Builds a revm EVM that enforces the nonce, EIP-3607 and chain-id checks; call executions
@@ -153,4 +155,75 @@ pub fn create_evm<DB: Database>(chain_id: u64, spec: SpecId, db: DB) -> GeneralR
         });
 
     RevmEvm::new(ctx, EthInstructions::new_mainnet_with_spec(spec), EthPrecompiles::new(spec))
+}
+
+#[cfg(test)]
+mod tests {
+    use revm::ExecuteEvm;
+    use revm::context::result::EVMError;
+    use revm::context::result::ExecutionResult;
+    use revm::context::result::InvalidTransaction;
+    use revm::context::result::Output;
+    use revm::database::CacheDB;
+    use revm::database::EmptyDB;
+    use revm::primitives::Address as RevmAddress;
+    use revm::primitives::Bytes as RevmBytes;
+    use revm::state::AccountInfo;
+    use revm::state::Bytecode;
+
+    use super::*;
+
+    #[test]
+    fn osaka_executes_clz_above_eip7825_cap() {
+        let mut db = CacheDB::new(EmptyDB::default());
+        let contract = RevmAddress::with_last_byte(0x42);
+        // PUSH1 0x01, CLZ (EIP-7939), PUSH1 0x00, MSTORE, PUSH1 0x20, PUSH1 0x00, RETURN
+        let bytecode = Bytecode::new_raw(RevmBytes::from_static(&[0x60, 0x01, 0x1e, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]));
+        db.insert_account_info(contract, AccountInfo::new(U256::ZERO, 0, bytecode.hash_slow(), bytecode));
+
+        let max_gas_limit = 100_000_000;
+        let mut evm = create_evm(2008, SpecId::OSAKA, db);
+        apply_input_profile(&mut evm, true, max_gas_limit);
+
+        let tx = TxEnv {
+            caller: RevmAddress::with_last_byte(0x01),
+            kind: TransactTo::Call(contract),
+            gas_limit: max_gas_limit,
+            gas_price: 0,
+            ..Default::default()
+        };
+
+        let result = evm.transact(tx).expect("execution should succeed above EIP-7825 cap");
+        match result.result {
+            ExecutionResult::Success {
+                output: Output::Call(bytes), ..
+            } => {
+                assert_eq!(bytes.as_ref(), U256::from(255u64).to_be_bytes::<32>().as_slice());
+            }
+            other => panic!("expected successful call output, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn osaka_rejects_tx_above_configured_max_gas_limit() {
+        let db = CacheDB::new(EmptyDB::default());
+        let max_gas_limit = 100_000_000;
+        let mut evm = create_evm(2008, SpecId::OSAKA, db);
+        apply_input_profile(&mut evm, false, max_gas_limit);
+
+        let tx = TxEnv {
+            caller: RevmAddress::with_last_byte(0x01),
+            kind: TransactTo::Call(RevmAddress::with_last_byte(0x42)),
+            gas_limit: max_gas_limit + 1,
+            gas_price: 0,
+            chain_id: Some(2008),
+            ..Default::default()
+        };
+
+        let err = evm.transact(tx).expect_err("execution above configured cap should fail");
+        assert!(
+            matches!(err, EVMError::Transaction(InvalidTransaction::TxGasLimitGreaterThanCap { .. })),
+            "expected TxGasLimitGreaterThanCap, got {err:?}"
+        );
+    }
 }

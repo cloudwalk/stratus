@@ -72,12 +72,12 @@ impl Evm {
     pub fn execute<Input: EvmInput>(&mut self, input: Input) -> Result<(RevmResultAndState, ExecutionMetrics), StratusError> {
         let metrics_context = input.metrics_context();
 
-        apply_input_profile(&mut self.evm, Input::IS_CALL);
         let gas_limit = if Input::IS_CALL {
             self.evm_config.call_max_gas_limit
         } else {
             self.evm_config.transaction_max_gas_limit
         };
+        apply_input_profile(&mut self.evm, Input::IS_CALL, gas_limit);
 
         self.evm.journaled_state.database.reset(input.target_state());
         input.fill_env(&mut self.evm, gas_limit);
@@ -152,7 +152,7 @@ impl Evm {
 
         let mut cache_db = CacheDB::new(&self.evm.journaled_state.database);
         let mut evm = create_evm(inspect_input.chain_id.unwrap_or_default().into(), spec, &mut cache_db);
-        apply_input_profile(&mut evm, true);
+        apply_input_profile(&mut evm, true, self.evm_config.transaction_max_gas_limit);
 
         // Execute all transactions before target tx_hash
         for tx in block.transactions.into_iter() {
