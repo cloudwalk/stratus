@@ -96,9 +96,6 @@ impl PendingBlock {
             let log_count = execution.output.logs.len() as u64;
             let transaction_mined = TransactionMined::from_execution(execution, block_header.hash, (tx_idx as u64).into(), log_index);
             block_header.gas_used += transaction_mined.execution.output.gas_used;
-            for log in transaction_mined.logs() {
-                block_header.bloom.accrue_log(log);
-            }
             transactions.insert(transaction_mined.info.hash, transaction_mined);
             log_index += Index(log_count);
         }
