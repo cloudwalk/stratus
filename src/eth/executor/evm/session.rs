@@ -70,8 +70,12 @@ impl Database for RevmSession {
         Err(anyhow!("code by hash opcode not implemented").into())
     }
 
-    fn block_hash(&mut self, _: u64) -> Result<B256, StratusError> {
-        Err(anyhow!("block hash opcode not implemented").into())
+    fn block_hash(&mut self, block_number: u64) -> Result<B256, StratusError> {
+        match self.storage.read_block(crate::eth::rpc::BlockFilter::Number(block_number.into())) {
+            Ok(Some(block)) => Ok(block.hash().into()),
+            Ok(None) => Ok(B256::ZERO),
+            Err(err) => Err(err.into()),
+        }
     }
 }
 

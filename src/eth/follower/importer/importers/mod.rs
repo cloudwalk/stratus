@@ -9,6 +9,7 @@ use crate::eth::follower::importer::record_import_metrics;
 use crate::eth::follower::importer::should_shutdown;
 use crate::eth::storage::StratusStorage;
 use crate::eth::types::Block;
+use crate::eth::types::BlockHeader;
 use crate::eth::types::BlockNumber;
 use crate::eth::types::StratusError;
 use crate::eth::types::TransactionInput;
@@ -37,6 +38,15 @@ pub fn reexecute_imported_transactions<'a>(
         let tx_input: TransactionInput = (&tx.execution).into();
         executor.execute_local_transaction(tx_input, None)
     })
+}
+
+fn normalize_block(block: &mut Block, header: &BlockHeader) {
+    block.header.bloom = header.bloom;
+    block.header.hash = header.hash;
+    block.header.parent_hash = header.parent_hash;
+    for tx in &mut block.transactions {
+        tx.mined_data.block_hash = header.hash;
+    }
 }
 
 pub trait ImportData {

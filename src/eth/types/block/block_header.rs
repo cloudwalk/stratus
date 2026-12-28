@@ -66,23 +66,23 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Creates a new block header with the given number.
-    pub fn new(number: BlockNumber, timestamp: UnixTime) -> Self {
+    pub fn new(number: BlockNumber, hash: Hash, parent_hash: Hash, transactions_root: Hash, timestamp: UnixTime, size: Size) -> Self {
         Self {
             number,
-            hash: number.hash(),
-            transactions_root: HASH_EMPTY_TRIE,
+            hash,
+            transactions_root,
             gas_used: Gas::ZERO,
             gas_limit: Gas::ZERO,
             bloom: LogsBloom::default(),
             timestamp,
-            parent_hash: number.prev().map(|n| n.hash()).unwrap_or(Hash::ZERO),
+            parent_hash,
             author: Address::default(),
             extra_data: Bytes::default(),
             miner: Address::default(),
             difficulty: Difficulty::default(),
             receipts_root: HASH_EMPTY_TRIE,
             uncle_hash: HASH_EMPTY_UNCLES,
-            size: Size::default(),
+            size,
             state_root: HASH_EMPTY_TRIE,
             total_difficulty: Difficulty::default(),
             nonce: MinerNonce::default(),
@@ -223,26 +223,40 @@ mod tests {
     use crate::eth::types::BlockHeader;
     use crate::eth::types::BlockNumber;
     use crate::eth::types::Hash;
+    use crate::eth::types::Size;
     use crate::eth::types::UnixTime;
 
     #[test]
-    fn block_header_hash_calculation() {
-        let header = BlockHeader::new(BlockNumber::ZERO, UnixTime::from(1234567890));
-        assert_eq!(header.hash.to_string(), "0x011b4d03dd8c01f1049143cf9c4c817e4b167f1d1b83e5c6f0f10d89ba1e7bce");
+    fn block_header_hash() {
+        let hash = Hash::new([1; 32]);
+        let header = BlockHeader::new(BlockNumber::ZERO, hash, Hash::ZERO, Hash::ZERO, UnixTime::from(1234567890), Size::default());
+        assert_eq!(header.hash, hash);
     }
 
     #[test]
     fn block_header_parent_hash() {
-        let header = BlockHeader::new(BlockNumber::ONE, UnixTime::from(1234567891));
-        assert_eq!(
-            header.parent_hash.to_string(),
-            "0x011b4d03dd8c01f1049143cf9c4c817e4b167f1d1b83e5c6f0f10d89ba1e7bce"
+        let parent_hash = Hash::new([1; 32]);
+        let header = BlockHeader::new(
+            BlockNumber::ONE,
+            Hash::ZERO,
+            parent_hash,
+            Hash::ZERO,
+            UnixTime::from(1234567891),
+            Size::default(),
         );
+        assert_eq!(header.parent_hash, parent_hash);
     }
 
     #[test]
     fn block_header_genesis_parent_hash() {
-        let header = BlockHeader::new(BlockNumber::ZERO, UnixTime::from(1234567890));
+        let header = BlockHeader::new(
+            BlockNumber::ZERO,
+            Hash::ZERO,
+            Hash::ZERO,
+            Hash::ZERO,
+            UnixTime::from(1234567890),
+            Size::default(),
+        );
         assert_eq!(header.parent_hash, Hash::ZERO);
     }
 }

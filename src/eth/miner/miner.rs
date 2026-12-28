@@ -183,7 +183,7 @@ impl Miner {
         }
 
         tracing::info!(%pending_transactions, "committing pending block");
-        let (block, changes) = self.mine_local();
+        let (block, changes) = self.mine_local(None);
         self.commit(CommitItem::Block(block), changes)
     }
 
@@ -271,7 +271,7 @@ impl Miner {
         if is_automine {
             let _mine_and_commit_lock = self.locks.mine_and_commit.lock();
             if not(self.is_paused()) {
-                let (block, changes) = self.mine_local();
+                let (block, changes) = self.mine_local(None);
                 self.commit(CommitItem::Block(block), changes)?;
             }
         }
@@ -284,15 +284,13 @@ impl Miner {
     pub fn mine_local_and_commit(&self) -> anyhow::Result<(), StorageError> {
         let _mine_and_commit_lock = self.locks.mine_and_commit.lock();
 
-        let (block, changes) = self.mine_local();
+        let (block, changes) = self.mine_local(None);
         self.commit(CommitItem::Block(block), changes)
     }
 
     /// Mines local transactions.
-    ///
-    /// External transactions are not allowed to be part of the block.
     #[timed(miner_mine_local)]
-    pub fn mine_local(&self) -> (Block, State<Complete>) {
+    pub fn mine_local(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
         #[cfg(feature = "tracing")]
         let _span = info_span!("miner::mine_local", block_number = field::Empty).entered();
 
@@ -300,7 +298,7 @@ impl Miner {
         let _mine_lock = self.locks.mine.lock();
 
         // mine block
-        let (block, changes) = self.storage.finish_pending_block();
+        let (block, changes) = self.storage.finish_pending_block(hash_override);
         Span::with(|s| s.rec_str("block_number", &block.header.number));
 
         (block.into(), changes)
@@ -312,7 +310,7 @@ impl Miner {
             CommitItem::Block(block) => self.commit_block(block, changes),
             CommitItem::ReplicationBlock(block) => {
                 self.storage.set_pending_header(block.number(), block.timestamp());
-                self.storage.finish_pending_block();
+                self.storage.finish_pending_block(Some(block.hash()));
                 self.commit_block(block, changes)
             }
         }
@@ -441,7 +439,7 @@ pub mod interval_miner {
 
             // mine
             tracing::info!(lag_us = %tick.elapsed().as_micros(), "interval mining block");
-            let (block, changes) = miner.mine_local();
+            let (block, changes) = miner.mine_local(None);
             commit_retry(&miner, block, changes, miner_guard);
         }
         warn_task_rx_closed(TASK_NAME);
