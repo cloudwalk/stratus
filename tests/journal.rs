@@ -50,7 +50,7 @@ async fn journal_public_lifecycle_and_pending_errors() {
     let sync_handle = journal.sync_handle().unwrap();
     journal.append(&record).unwrap();
     drop(journal);
-    sync_handle.sync().unwrap();
+    sync_handle.sync_all().unwrap();
 
     let mut journals = TransactionJournal::journaled_blocks().unwrap();
     let mut journal = journals.next().unwrap().unwrap();
@@ -83,7 +83,7 @@ async fn journal_public_lifecycle_and_pending_errors() {
         .save_pending_execution(execution, State::<Complete>::default(), Some(&pending_record))
         .unwrap();
     assert!(pending_sync.is_some());
-    pending_sync.unwrap().sync().unwrap();
+    pending_sync.unwrap().sync_all().unwrap();
     assert_eq!(temp.read_pending_executions().len(), 1);
 
     perm.shutdown().await;

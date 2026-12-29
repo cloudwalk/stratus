@@ -288,7 +288,7 @@ impl Miner {
         if is_automine && self.storage.perm_sync_writes_enabled() {
             return Ok(());
         }
-        journal_sync.sync()?;
+        journal_sync.sync_all()?;
         Ok(())
     }
 
