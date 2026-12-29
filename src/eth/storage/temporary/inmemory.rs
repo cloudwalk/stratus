@@ -133,9 +133,10 @@ impl InMemoryTemporaryStorage {
         let journal = pending_block.journal.as_mut().ok_or_else(|| StorageError::Journal {
             err: anyhow::anyhow!("pending journal is unavailable"),
         })?;
+        let sync_handle = journal.sync_handle()?;
         journal.append(record)?;
 
-        Ok(Some(journal.sync_handle()?))
+        Ok(Some(sync_handle))
     }
 
     pub fn read_pending_executions(&self) -> Vec<TransactionExecution> {

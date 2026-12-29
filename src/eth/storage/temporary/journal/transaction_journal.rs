@@ -68,7 +68,7 @@ impl JournalSyncHandle {
         Self { file }
     }
 
-    /// Flushes the journal records written before this handle was created.
+    /// Flushes the journal file to durable storage without holding the pending block lock.
     pub fn sync(&self) -> Result<(), StorageError> {
         self.file.sync_all().map_err(journal_error)
     }
