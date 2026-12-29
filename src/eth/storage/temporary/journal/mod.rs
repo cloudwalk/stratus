@@ -215,6 +215,29 @@ mod tests {
     }
 
     #[test]
+    fn rolling_journal_waits_for_in_flight_sync_before_removal() {
+        let _directory = journal_directory();
+        for number in [1, 2, 3] {
+            TransactionJournal::create(header(number, 123)).unwrap();
+        }
+
+        let rolling = RollingJournal {
+            journal: TransactionJournal::open(1.into()).unwrap(),
+        };
+        let sync_handle = rolling.sync_handle().unwrap();
+        drop(rolling);
+        assert!(TransactionJournal::path(1.into()).exists());
+
+        sync_handle.sync_all().unwrap();
+        drop(sync_handle);
+        assert!(!TransactionJournal::path(1.into()).exists());
+
+        for number in [2, 3] {
+            TransactionJournal::open(number.into()).unwrap().retire().unwrap();
+        }
+    }
+
+    #[test]
     fn rolling_journal_is_removed_on_drop_once_two_newer_journals_exist() {
         let _directory = journal_directory();
         for number in [1, 2, 3] {

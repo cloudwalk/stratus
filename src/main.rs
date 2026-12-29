@@ -40,9 +40,8 @@ async fn run(config: StratusConfig) -> anyhow::Result<()> {
                 );
             })
             .ok();
+        storage.temp.start_journal()?;
     }
-
-    storage.temp.start_journal()?;
 
     if let MinerMode::Interval(block_time) = miner.mode() {
         miner.start_interval_mining(block_time).await;
