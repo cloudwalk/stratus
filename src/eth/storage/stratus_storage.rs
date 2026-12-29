@@ -136,6 +136,10 @@ impl StratusStorage {
         self.perm.is_sync_write_enabled()
     }
 
+    pub fn wait_for_journal_syncs(&self) {
+        self.temp.wait_for_journal_syncs();
+    }
+
     /// Replays the journaled blocks left by a previous run in order
     pub fn recover_transaction_journal(&self, executor: &Executor, miner: &Miner) -> anyhow::Result<()> {
         let mined = self.read_mined_block_number();

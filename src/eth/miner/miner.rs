@@ -261,11 +261,16 @@ impl Miner {
         let _save_execution_lock = if is_automine { Some(self.locks.save_execution.lock()) } else { None };
 
         // save execution to temporary storage
-        let journal_sync_handle = self.storage.save_execution(tx_execution, state, journal_record)?;
+        let mut journal_sync_handle = self.storage.save_execution(tx_execution, state, journal_record)?;
 
         // notify
         if self.has_pending_tx_subscribers() {
             self.send_pending_tx_notification(&Some(tx_hash));
+        }
+
+        let sync_writes_enabled = self.storage.is_perm_sync_write_enabled();
+        if !sync_writes_enabled {
+            Self::sync_journal(false, journal_sync_handle.take())?;
         }
 
         let mut is_block_durable = false;
@@ -277,7 +282,7 @@ impl Miner {
                 let (block, changes) = self.mine_local(None);
                 let result = self.commit(CommitItem::Block(block), changes);
                 if result.is_ok() {
-                    is_block_durable = self.storage.is_perm_sync_write_enabled();
+                    is_block_durable = sync_writes_enabled;
                 }
                 Some(result)
             } else {
@@ -295,13 +300,14 @@ impl Miner {
         Ok(())
     }
 
-    fn sync_journal(is_block_durable: bool, journal_sync_handle: Option<JournalSyncHandle>) -> Result<(), StratusError> {
-        if is_block_durable {
-            return Ok(());
-        }
-        let Some(journal_sync_handle) = journal_sync_handle else {
+    fn sync_journal(is_block_durable: bool, mut journal_sync_handle: Option<JournalSyncHandle>) -> Result<(), StratusError> {
+        let Some(journal_sync_handle) = journal_sync_handle.as_mut() else {
             return Ok(());
         };
+        if is_block_durable {
+            journal_sync_handle.mark_block_durable();
+            return Ok(());
+        }
         journal_sync_handle.sync_all()?;
         Ok(())
     }
@@ -368,7 +374,11 @@ impl Miner {
         // save storage
         self.storage.save_block(block, changes)?;
 
-        // Send notifications after saving the block
+        if !self.storage.is_perm_sync_write_enabled() {
+            self.storage.wait_for_journal_syncs();
+        }
+
+        // Send notifications after saving the block and syncing the journal
         self.send_log_notifications(&block_logs);
         self.send_block_header_notification(&block_header);
 

@@ -148,6 +148,14 @@ impl InMemoryTemporaryStorage {
         self.pending_block.read().block.transactions.iter().map(|(_, tx)| tx.clone()).collect()
     }
 
+    /// Waits until every journal sync for the latest block has completed.
+    pub fn wait_for_journal_syncs(&self) {
+        let latest = self.latest_block.read();
+        if let Some(journal) = &latest.journal {
+            journal.wait_for_syncs();
+        }
+    }
+
     /// Starts journaling the pending block and every block after it
     pub fn start_journal(&self) -> Result<(), StorageError> {
         let _journal_creation_lock = self.journal_creation_lock.write();

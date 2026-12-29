@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
+use parking_lot::Condvar;
 use parking_lot::Mutex;
 use serde::Deserialize;
 
@@ -65,18 +66,21 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 pub struct JournalSyncHandle {
     file: File,
     journal_file: Arc<JournalFile>,
+    durable: bool,
 }
 
 #[derive(Debug)]
 struct JournalFile {
     path: PathBuf,
     syncs: Mutex<JournalFileSyncs>,
+    syncs_finished: Condvar,
 }
 
 #[derive(Debug, Default)]
 struct JournalFileSyncs {
     in_flight: usize,
     retired: bool,
+    failed: bool,
 }
 
 impl JournalFile {
@@ -84,6 +88,7 @@ impl JournalFile {
         Arc::new(Self {
             path,
             syncs: Mutex::new(JournalFileSyncs::default()),
+            syncs_finished: Condvar::new(),
         })
     }
 
@@ -93,23 +98,40 @@ impl JournalFile {
         Ok(JournalSyncHandle {
             file,
             journal_file: Arc::clone(self),
+            durable: false,
         })
     }
 
     fn retire(&self) -> Result<(), StorageError> {
         let mut syncs = self.syncs.lock();
         syncs.retired = true;
-        if syncs.in_flight == 0 { Self::remove(&self.path) } else { Ok(()) }
+        if syncs.in_flight == 0 && !syncs.failed {
+            Self::remove(&self.path)
+        } else {
+            Ok(())
+        }
     }
 
-    fn complete_sync(&self) {
-        let mut syncs = self.syncs.lock();
-        syncs.in_flight = syncs.in_flight.saturating_sub(1);
-        if syncs.retired
-            && syncs.in_flight == 0
-            && let Err(err) = Self::remove(&self.path)
-        {
+    fn complete_sync(&self, durable: bool) {
+        let remove = {
+            let mut syncs = self.syncs.lock();
+            syncs.in_flight = syncs.in_flight.saturating_sub(1);
+            syncs.failed |= !durable;
+            if syncs.in_flight == 0 {
+                self.syncs_finished.notify_all();
+            }
+            syncs.retired && syncs.in_flight == 0 && !syncs.failed
+        };
+
+        if remove && let Err(err) = Self::remove(&self.path) {
             tracing::error!(?err, "failed to retire journal after sync");
+        }
+    }
+
+    fn wait_for_syncs(&self) {
+        let mut syncs = self.syncs.lock();
+        while syncs.in_flight > 0 {
+            self.syncs_finished.wait(&mut syncs);
         }
     }
 
@@ -124,14 +146,21 @@ impl JournalFile {
 
 impl JournalSyncHandle {
     /// Flushes the journal file to durable storage without holding the pending block lock.
-    pub fn sync_all(&self) -> Result<(), StorageError> {
-        self.file.sync_all().map_err(journal_error)
+    pub fn sync_all(&mut self) -> Result<(), StorageError> {
+        self.file.sync_all().map_err(journal_error)?;
+        self.durable = true;
+        Ok(())
+    }
+
+    /// Marks the transaction as durable because its block reached permanent storage with sync writes enabled.
+    pub fn mark_block_durable(&mut self) {
+        self.durable = true;
     }
 }
 
 impl Drop for JournalSyncHandle {
     fn drop(&mut self) {
-        self.journal_file.complete_sync();
+        self.journal_file.complete_sync(self.durable);
     }
 }
 
@@ -189,6 +218,11 @@ impl TransactionJournal {
     /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
     pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
         self.journal_file.sync_handle(&self.file)
+    }
+
+    /// Waits until every sync handle for this journal has completed.
+    pub fn wait_for_syncs(&self) {
+        self.journal_file.wait_for_syncs();
     }
 
     /// Reads the journaled block, with its transactions up to the first unreadable record.
@@ -256,6 +290,11 @@ impl RollingJournal {
     /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
     pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
         self.journal.sync_handle()
+    }
+
+    /// Waits until every sync handle for this journal has completed.
+    pub fn wait_for_syncs(&self) {
+        self.journal.wait_for_syncs();
     }
 
     /// Counts journal files for blocks newer than this journal's block.
