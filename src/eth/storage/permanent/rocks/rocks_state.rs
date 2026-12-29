@@ -187,7 +187,7 @@ impl RocksStorageState {
         Ok(state)
     }
 
-    pub fn sync_writes_enabled(&self) -> bool {
+    pub fn is_sync_write_enabled(&self) -> bool {
         self.enable_sync_write
     }
 

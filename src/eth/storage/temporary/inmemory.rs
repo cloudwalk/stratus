@@ -110,15 +110,15 @@ impl InMemoryTemporaryStorage {
         }
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
-        let journal_sync = self.append_journal(&mut pending_block, journal_record)?;
+        let journal_sync_handle = self.append_journal_record(&mut pending_block, journal_record)?;
 
         pending_block.state.merge(state);
         pending_block.block.push_transaction(tx);
 
-        Ok(journal_sync)
+        Ok(journal_sync_handle)
     }
 
-    fn append_journal(
+    fn append_journal_record(
         &self,
         pending_block: &mut InMemoryTemporaryStorageState<PendingBlock>,
         journal_record: Option<&JournalRecord>,

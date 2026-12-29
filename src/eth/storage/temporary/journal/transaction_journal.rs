@@ -1,5 +1,6 @@
 use std::fs;
 use std::fs::File;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -49,11 +50,11 @@ fn journal_error(err: impl Into<anyhow::Error>) -> StorageError {
     StorageError::Journal { err: err.into() }
 }
 
-fn temp_path(path: &Path) -> PathBuf {
+fn temporary_path(path: &Path) -> PathBuf {
     path.with_extension(format!("tmp.{}", std::process::id()))
 }
 
-fn sync_dir(path: &Path) -> std::io::Result<()> {
+fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
@@ -87,12 +88,12 @@ impl TransactionJournal {
         let directory = journal_directory();
         fs::create_dir_all(&directory).map_err(journal_error)?;
         let path = Self::path(header.number);
-        let temp = temp_path(&path);
-        let mut file = RecordFile::create(&temp).map_err(journal_error)?;
+        let staging_path = temporary_path(&path);
+        let mut file = RecordFile::create(&staging_path).map_err(journal_error)?;
         file.append(&serde_json::to_vec(&header).map_err(journal_error)?).map_err(journal_error)?;
         file.sync_all().map_err(journal_error)?;
-        fs::rename(&temp, &path).map_err(journal_error)?;
-        sync_dir(&directory).map_err(journal_error)?;
+        fs::rename(&staging_path, &path).map_err(journal_error)?;
+        sync_directory(&directory).map_err(journal_error)?;
         Ok(Self { file, number: header.number })
     }
 

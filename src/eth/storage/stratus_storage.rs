@@ -132,8 +132,8 @@ impl StratusStorage {
         self.temp.set_pending_header(number, timestamp);
     }
 
-    pub fn perm_sync_writes_enabled(&self) -> bool {
-        self.perm.sync_writes_enabled()
+    pub fn is_perm_sync_write_enabled(&self) -> bool {
+        self.perm.is_sync_write_enabled()
     }
 
     /// Replays the journaled blocks left by a previous run in order

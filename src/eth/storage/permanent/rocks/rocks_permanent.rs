@@ -91,8 +91,8 @@ impl RocksPermanentStorage {
         })
     }
 
-    pub fn sync_writes_enabled(&self) -> bool {
-        self.state.sync_writes_enabled()
+    pub fn is_sync_write_enabled(&self) -> bool {
+        self.state.is_sync_write_enabled()
     }
 
     /// Stops the metrics collector, flushes the write buffers and waits up to `shutdown_timeout` for the background compactions.
