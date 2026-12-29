@@ -78,12 +78,12 @@ mod tests {
     }
 
     #[test]
-    fn syncing_a_clone_flushes_records_appended_by_the_original() {
+    fn syncing_a_cloned_file_flushes_records_appended_by_the_original() {
         let path = record_path();
         let mut file = RecordFile::create(&path).unwrap();
-        let handle = file.clone();
+        let handle = file.try_clone_file().unwrap();
         file.append(b"first").unwrap();
-        handle.sync().unwrap();
+        handle.sync_all().unwrap();
         drop(file);
 
         assert_eq!(read_records(&path), b"first\n");

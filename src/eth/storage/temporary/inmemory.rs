@@ -135,7 +135,7 @@ impl InMemoryTemporaryStorage {
         })?;
         journal.append(record)?;
 
-        Ok(Some(journal.sync_handle()))
+        Ok(Some(journal.sync_handle()?))
     }
 
     pub fn read_pending_executions(&self) -> Vec<TransactionExecution> {

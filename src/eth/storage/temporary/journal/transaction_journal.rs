@@ -58,19 +58,19 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// Flushes pending journal records to durable storage without holding the pending block lock.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct JournalSyncHandle {
-    file: RecordFile,
+    file: File,
 }
 
 impl JournalSyncHandle {
-    fn new(file: RecordFile) -> Self {
+    fn new(file: File) -> Self {
         Self { file }
     }
 
     /// Flushes the journal records written before this handle was created.
     pub fn sync(&self) -> Result<(), StorageError> {
-        self.file.sync().map_err(journal_error)
+        self.file.sync_all().map_err(journal_error)
     }
 }
 
@@ -116,8 +116,8 @@ impl TransactionJournal {
     }
 
     /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
-    pub fn sync_handle(&self) -> JournalSyncHandle {
-        JournalSyncHandle::new(self.file.clone())
+    pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
+        self.file.try_clone_file().map(JournalSyncHandle::new).map_err(journal_error)
     }
 
     /// Reads the journaled block, with its transactions up to the first unreadable record.
@@ -185,7 +185,7 @@ impl RollingJournal {
     }
 
     /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
-    pub fn sync_handle(&self) -> JournalSyncHandle {
+    pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
         self.journal.sync_handle()
     }
 
