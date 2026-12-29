@@ -268,26 +268,29 @@ impl Miner {
             self.send_pending_tx_notification(&Some(tx_hash));
         }
 
+        let mut is_block_durable = false;
+
         // if automine is enabled, automatically mines a block
         if is_automine {
             let _mine_and_commit_lock = self.locks.mine_and_commit.lock();
             if not(self.is_paused()) {
                 let (block, changes) = self.mine_local(None);
                 self.commit(CommitItem::Block(block), changes)?;
+                is_block_durable = self.storage.is_perm_sync_write_enabled();
             }
         }
 
-        self.sync_journal(is_automine, journal_sync_handle)?;
+        Self::sync_journal(is_block_durable, journal_sync_handle)?;
         Ok(())
     }
 
-    fn sync_journal(&self, is_automine: bool, journal_sync_handle: Option<JournalSyncHandle>) -> Result<(), StratusError> {
+    fn sync_journal(is_block_durable: bool, journal_sync_handle: Option<JournalSyncHandle>) -> Result<(), StratusError> {
+        if is_block_durable {
+            return Ok(());
+        }
         let Some(journal_sync_handle) = journal_sync_handle else {
             return Ok(());
         };
-        if is_automine && self.storage.is_perm_sync_write_enabled() {
-            return Ok(());
-        }
         journal_sync_handle.sync_all()?;
         Ok(())
     }
