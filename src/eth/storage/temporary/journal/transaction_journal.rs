@@ -1,4 +1,5 @@
 use std::fs;
+use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -48,6 +49,31 @@ fn journal_error(err: impl Into<anyhow::Error>) -> StorageError {
     StorageError::Journal { err: err.into() }
 }
 
+fn temp_path(path: &Path) -> PathBuf {
+    path.with_extension(format!("tmp.{}", std::process::id()))
+}
+
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+/// Flushes pending journal records to durable storage without holding the pending block lock.
+#[derive(Debug, Clone)]
+pub struct JournalSyncHandle {
+    file: RecordFile,
+}
+
+impl JournalSyncHandle {
+    fn new(file: RecordFile) -> Self {
+        Self { file }
+    }
+
+    /// Flushes the journal records written before this handle was created.
+    pub fn sync(&self) -> Result<(), StorageError> {
+        self.file.sync().map_err(journal_error)
+    }
+}
+
 /// Persists ordered transaction inputs until their block reaches durable permanent storage.
 #[derive(Debug)]
 pub struct TransactionJournal {
@@ -58,9 +84,15 @@ pub struct TransactionJournal {
 impl TransactionJournal {
     /// Creates the journal of a block
     pub fn create(header: BlockInfo) -> Result<Self, StorageError> {
-        fs::create_dir_all(journal_directory()).map_err(journal_error)?;
-        let mut file = RecordFile::create(&Self::path(header.number)).map_err(journal_error)?;
+        let directory = journal_directory();
+        fs::create_dir_all(&directory).map_err(journal_error)?;
+        let path = Self::path(header.number);
+        let temp = temp_path(&path);
+        let mut file = RecordFile::create(&temp).map_err(journal_error)?;
         file.append(&serde_json::to_vec(&header).map_err(journal_error)?).map_err(journal_error)?;
+        file.sync().map_err(journal_error)?;
+        fs::rename(&temp, &path).map_err(journal_error)?;
+        sync_dir(&directory).map_err(journal_error)?;
         Ok(Self { file, number: header.number })
     }
 
@@ -81,6 +113,11 @@ impl TransactionJournal {
 
     pub fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError> {
         self.file.append(&record.0).map_err(journal_error)
+    }
+
+    /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
+    pub fn sync_handle(&self) -> JournalSyncHandle {
+        JournalSyncHandle::new(self.file.clone())
     }
 
     /// Reads the journaled block, with its transactions up to the first unreadable record.
@@ -133,16 +170,23 @@ impl TransactionJournal {
 
 /// Journal of the pending block, removed once its block is durable in permanent storage.
 #[derive(Debug)]
-pub struct RollingJournal(pub(super) TransactionJournal);
+pub struct RollingJournal {
+    pub(super) journal: TransactionJournal,
+}
 
 impl RollingJournal {
     /// Creates the journal of a block
     pub fn create(header: BlockInfo) -> Result<Self, StorageError> {
-        TransactionJournal::create(header).map(Self)
+        TransactionJournal::create(header).map(|journal| Self { journal })
     }
 
     pub fn append(&mut self, record: &JournalRecord) -> Result<(), StorageError> {
-        self.0.append(record)
+        self.journal.append(record)
+    }
+
+    /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
+    pub fn sync_handle(&self) -> JournalSyncHandle {
+        self.journal.sync_handle()
     }
 
     /// Counts journal files for blocks newer than this journal's block.
@@ -151,7 +195,7 @@ impl RollingJournal {
             .map(|entries| {
                 entries
                     .filter_map(Result::ok)
-                    .filter(|entry| TransactionJournal::file_block_number(&entry.path()).is_some_and(|other| other > self.0.number))
+                    .filter(|entry| TransactionJournal::file_block_number(&entry.path()).is_some_and(|other| other > self.journal.number))
                     .count()
             })
             .unwrap_or(0)
@@ -163,7 +207,7 @@ impl Drop for RollingJournal {
     /// latest block and the pending block, so this block is already durable in permanent storage.
     fn drop(&mut self) {
         if self.newer_journal_count() >= 2 {
-            let _ = TransactionJournal::remove_file(self.0.number).inspect_err(|err| tracing::error!(?err, "failed to retire journal on drop"));
+            let _ = TransactionJournal::remove_file(self.journal.number).inspect_err(|err| tracing::error!(?err, "failed to retire journal on drop"));
         }
     }
 }

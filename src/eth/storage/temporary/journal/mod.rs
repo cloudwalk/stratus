@@ -3,6 +3,7 @@
 
 pub use transaction_journal::JournalBlock;
 pub use transaction_journal::JournalRecord;
+pub use transaction_journal::JournalSyncHandle;
 pub use transaction_journal::RollingJournal;
 pub use transaction_journal::TransactionJournal;
 
@@ -74,6 +75,18 @@ mod tests {
 
         let expected = [large.as_slice(), b"\nsmall\n"].concat();
         assert_eq!(read_records(&path), expected);
+    }
+
+    #[test]
+    fn syncing_a_clone_flushes_records_appended_by_the_original() {
+        let path = record_path();
+        let mut file = RecordFile::create(&path).unwrap();
+        let handle = file.clone();
+        file.append(b"first").unwrap();
+        handle.sync().unwrap();
+        drop(file);
+
+        assert_eq!(read_records(&path), b"first\n");
     }
     /// Serializes the tests sharing the journal directory: dropping a `JournalIter` moves every journal in it.
     static JOURNAL_DIRECTORY: Mutex<()> = Mutex::new(());
@@ -208,10 +221,14 @@ mod tests {
             TransactionJournal::create(header(number, 123)).unwrap();
         }
 
-        drop(RollingJournal(TransactionJournal::open(2.into()).unwrap()));
+        drop(RollingJournal {
+            journal: TransactionJournal::open(2.into()).unwrap(),
+        });
         assert!(TransactionJournal::path(2.into()).exists());
 
-        drop(RollingJournal(TransactionJournal::open(1.into()).unwrap()));
+        drop(RollingJournal {
+            journal: TransactionJournal::open(1.into()).unwrap(),
+        });
         assert!(!TransactionJournal::path(1.into()).exists());
 
         for number in [2, 3] {

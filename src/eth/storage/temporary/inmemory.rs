@@ -20,6 +20,7 @@ use crate::eth::storage::permanent::RocksPermanentStorage;
 #[cfg(feature = "metrics")]
 use crate::eth::storage::stratus_storage::label;
 use crate::eth::storage::temporary::journal::JournalRecord;
+use crate::eth::storage::temporary::journal::JournalSyncHandle;
 use crate::eth::storage::temporary::journal::RollingJournal;
 use crate::eth::types::Account;
 use crate::eth::types::Address;
@@ -89,7 +90,12 @@ impl InMemoryTemporaryStorage {
     // Block and executions
     // -------------------------------------------------------------------------
 
-    pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
+    pub fn save_pending_execution(
+        &self,
+        tx: TransactionExecution,
+        state: State<Complete>,
+        journal_record: Option<&JournalRecord>,
+    ) -> Result<Option<JournalSyncHandle>, StorageError> {
         let pending_block = self.pending_block.try_upgradable_read().ok_or(StorageError::TooLate)?;
 
         // check conflicts
@@ -104,14 +110,32 @@ impl InMemoryTemporaryStorage {
         }
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
+        let journal_sync = self.append_journal(&mut pending_block, journal_record)?;
 
-        if let (Some(journal), Some(record)) = (pending_block.journal.as_mut(), journal_record) {
-            let _ = journal.append(record).inspect_err(|err| tracing::error!(?err, "append to journal failed"));
-        }
         pending_block.state.merge(state);
         pending_block.block.push_transaction(tx);
 
-        Ok(())
+        Ok(journal_sync)
+    }
+
+    fn append_journal(
+        &self,
+        pending_block: &mut InMemoryTemporaryStorageState<PendingBlock>,
+        journal_record: Option<&JournalRecord>,
+    ) -> Result<Option<JournalSyncHandle>, StorageError> {
+        if !self.with_journal.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+
+        let record = journal_record.ok_or_else(|| StorageError::Journal {
+            err: anyhow::anyhow!("journal record is missing for a journaled pending block"),
+        })?;
+        let journal = pending_block.journal.as_mut().ok_or_else(|| StorageError::Journal {
+            err: anyhow::anyhow!("pending journal is unavailable"),
+        })?;
+        journal.append(record)?;
+
+        Ok(Some(journal.sync_handle()))
     }
 
     pub fn read_pending_executions(&self) -> Vec<TransactionExecution> {
@@ -119,10 +143,12 @@ impl InMemoryTemporaryStorage {
     }
 
     /// Starts journaling the pending block and every block after it
-    pub fn start_journal(&self) {
+    pub fn start_journal(&self) -> Result<(), StorageError> {
         let mut pending_block = self.pending_block.write();
+        let journal = RollingJournal::create(pending_block.block.header)?;
+        pending_block.journal = Some(journal);
         self.with_journal.store(true, Ordering::Relaxed);
-        pending_block.journal = InMemoryTemporaryStorageState::create_journal(pending_block.block.header);
+        Ok(())
     }
 
     pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {

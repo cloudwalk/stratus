@@ -10,6 +10,7 @@ pub use stratus_storage::StratusStorage;
 pub use temporary::InMemoryTemporaryStorage;
 pub use temporary::JournalBlock;
 pub use temporary::JournalRecord;
+pub use temporary::JournalSyncHandle;
 pub use temporary::TransactionJournal;
 pub use types::FoundAt;
 mod cache;
@@ -101,7 +102,7 @@ mod tests {
         }
 
         pub fn mine_block_with_mock_execution(&self, state: State<Complete>) -> BlockNumber {
-            self.save_execution(self.mock_execution(), state, None).expect("save execution");
+            let _ = self.save_execution(self.mock_execution(), state, None).expect("save execution");
 
             let (block, block_changes) = self.finish_pending_block(None);
             let block_number = block.header.number;

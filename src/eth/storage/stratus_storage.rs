@@ -15,6 +15,7 @@ use crate::eth::rpc::BlockFilter;
 use crate::eth::rpc::LogFilter;
 use crate::eth::storage::InMemoryTemporaryStorage;
 use crate::eth::storage::JournalRecord;
+use crate::eth::storage::JournalSyncHandle;
 use crate::eth::storage::RocksPermanentStorage;
 use crate::eth::storage::StorageCache;
 use crate::eth::storage::StorageError;
@@ -131,6 +132,10 @@ impl StratusStorage {
         self.temp.set_pending_header(number, timestamp);
     }
 
+    pub fn perm_sync_writes_enabled(&self) -> bool {
+        self.perm.sync_writes_enabled()
+    }
+
     /// Replays the journaled blocks left by a previous run in order
     pub fn recover_transaction_journal(&self, executor: &Executor, miner: &Miner) -> anyhow::Result<()> {
         let mined = self.read_mined_block_number();
@@ -242,7 +247,12 @@ impl StratusStorage {
     // -------------------------------------------------------------------------
 
     #[timed(storage_save_execution, labels(success = result.is_ok()))]
-    pub fn save_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
+    pub fn save_execution(
+        &self,
+        tx: TransactionExecution,
+        state: State<Complete>,
+        journal_record: Option<&JournalRecord>,
+    ) -> Result<Option<JournalSyncHandle>, StorageError> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("storage::save_execution", tx_hash = %tx.info.hash).entered();
 
