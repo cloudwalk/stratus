@@ -81,7 +81,7 @@ mod tests {
     fn syncing_a_cloned_file_flushes_records_appended_by_the_original() {
         let path = record_path();
         let mut file = RecordFile::create(&path).unwrap();
-        let handle = file.try_clone_file().unwrap();
+        let handle = file.try_clone().unwrap();
         file.append(b"first").unwrap();
         handle.sync_all().unwrap();
         drop(file);

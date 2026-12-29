@@ -47,11 +47,11 @@ impl RecordFile {
     }
 
     /// Flushes the written records and syncs the file to durable storage
-    pub fn sync(&self) -> io::Result<()> {
+    pub fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
     }
 
-    pub(super) fn try_clone_file(&self) -> io::Result<File> {
+    pub(super) fn try_clone(&self) -> io::Result<File> {
         self.file.try_clone()
     }
 

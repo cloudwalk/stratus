@@ -90,7 +90,7 @@ impl TransactionJournal {
         let temp = temp_path(&path);
         let mut file = RecordFile::create(&temp).map_err(journal_error)?;
         file.append(&serde_json::to_vec(&header).map_err(journal_error)?).map_err(journal_error)?;
-        file.sync().map_err(journal_error)?;
+        file.sync_all().map_err(journal_error)?;
         fs::rename(&temp, &path).map_err(journal_error)?;
         sync_dir(&directory).map_err(journal_error)?;
         Ok(Self { file, number: header.number })
@@ -117,7 +117,7 @@ impl TransactionJournal {
 
     /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
     pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
-        self.file.try_clone_file().map(JournalSyncHandle::new).map_err(journal_error)
+        self.file.try_clone().map(JournalSyncHandle::new).map_err(journal_error)
     }
 
     /// Reads the journaled block, with its transactions up to the first unreadable record.
