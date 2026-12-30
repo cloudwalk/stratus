@@ -70,7 +70,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 
 ### Rust Configuration
 
-- **Rust version**: 1.86 (specified in rust-toolchain.toml)
+- **Rust version**: 1.100 (specified in rust-toolchain.toml)
 - **Max line width**: 160 characters
 - **Import style**: Item-level granularity, grouped by StdExternalCrate
 - **Formatting**: Use `just lint` which runs `cargo fmt` and `cargo clippy`
@@ -119,7 +119,7 @@ Heavy public checks proxy the checked-out commit to private workflows in `cloudw
 
 ### Required Tools
 
-- Rust (1.86)
+- Rust (1.100)
 - just (task runner)
 - Git
 - Docker & Docker Compose
