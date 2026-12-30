@@ -673,7 +673,7 @@ describe("JSON-RPC", () => {
                 const result = trace.data.result[0];
                 expect(result.action.from).to.eq("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
                 expect(result.action.callType).to.eq("call");
-                expect(result.action.gas).to.eq("0x52fc");
+                expect(result.action.gas).to.eq("0x5f5e100");
                 expect(result.action.input).to.eq("0x2b3d7bd2");
                 expect(result.action.to).to.eq((await contract.getAddress()).toLowerCase());
                 expect(result.action.value).to.eq("0x0");
@@ -685,6 +685,71 @@ describe("JSON-RPC", () => {
                 expect(result.transactionHash).to.eq(txReceipt?.hash);
                 expect(result.transactionPosition).to.eq(0);
                 expect(result.type).to.eq("call");
+            });
+
+            it("stateGasTracer", async () => {
+                const contract = await deployTestRevertReason();
+                await sendEvmMine();
+                await contract.waitForDeployment();
+
+                const signedTx = await prepareSignedTx({
+                    contract,
+                    account: ALICE,
+                    methodName: "revertWithKnownError",
+                    methodParameters: [],
+                });
+                const txHash = await sendRawTransaction(signedTx);
+                await sendEvmMine();
+                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
+
+                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
+                    txReceipt?.hash,
+                    { tracer: "stateGasTracer" },
+                ]);
+
+                expect(trace.data.result.gasUsed).to.eq(txReceipt?.gasUsed);
+                expect(trace.data.result.executionGasUsed).to.eq(txReceipt?.gasUsed);
+                expect(trace.data.result.stateGasUsed).to.eq(ZERO);
+                expect(trace.data.result.gasRefund).to.eq(ZERO);
+            });
+
+            it("erc7562Tracer", async () => {
+                const contract = await deployTestRevertReason();
+                await sendEvmMine();
+                await contract.waitForDeployment();
+
+                const signedTx = await prepareSignedTx({
+                    contract,
+                    account: ALICE,
+                    methodName: "revertWithKnownError",
+                    methodParameters: [],
+                });
+                const txHash = await sendRawTransaction(signedTx);
+                await sendEvmMine();
+                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
+
+                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
+                    txReceipt?.hash,
+                    { tracer: "erc7562Tracer" },
+                ]);
+                const result = trace.data.result;
+                expect(result.type).to.eq("CALL");
+                expect(result.from).to.eq("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+                expect(result.to).to.eq((await contract.getAddress()).toLowerCase());
+                expect(result.input).to.eq("0x2b3d7bd2");
+                expect(result.output).to.eq("0x22aa4404");
+                expect(result.value).to.eq(ZERO);
+                expect(result.gasUsed).to.eq(txReceipt?.gasUsed);
+                expect(result.error).to.eq("execution reverted");
+                expect(result.outOfGas).to.be.false;
+                expect(result.accessedSlots).to.deep.eq({
+                    reads: {},
+                    writes: {},
+                    transientReads: {},
+                    transientWrites: {},
+                });
+                expect(result.extCodeAccessInfo).to.deep.eq([]);
+                expect(result.usedOpcodes["0xfd"]).to.be.greaterThan(0);
             });
 
             it("simple JS tracer", async () => {
