@@ -76,59 +76,53 @@ impl RevmSession {
     /// Keeps the state of a transaction saved to the pending block.
     pub fn keep_saved_state(&mut self, state: State<Complete>) {
         if let Some(kept) = &mut self.kept {
-            kept.current.merge(state);
+            kept.pending.merge(state);
         }
     }
 }
 
 /// State of the transactions this executor saved to the pending block and to the block before it.
-///
-/// Those are the two blocks whose state the temporary storage holds, so a transaction reads them here and the state of
-/// older blocks from the permanent storage.
 struct KeptState {
     /// Pending block of the last transaction.
-    block: BlockNumber,
+    block_number: BlockNumber,
 
     /// State of the transactions saved to `block`.
-    current: State<Complete>,
+    pending: State<Complete>,
 
     /// State of the transactions saved to the block before `block`, which the permanent storage may still be saving.
-    previous: State<Complete>,
+    latest: State<Complete>,
 }
 
 impl KeptState {
     /// Starts from the state the temporary storage holds.
     fn start(storage: &StratusStorage) -> Self {
-        let (block, current, previous) = storage.read_pending_and_latest_state();
-        Self { block, current, previous }
+        let (block_number, pending, latest) = storage.read_pending_and_latest_state();
+        Self { block_number, pending, latest }
     }
 
     /// Moves to the pending block `number`.
-    ///
-    /// Blocks between `block` and `number` were empty or replicated from another node. Either way the state kept from
-    /// before them is in the permanent storage, where a replicated block may have changed it, so it is dropped.
     fn begin_transaction(&mut self, target_block: BlockNumber) {
-        if target_block == self.block {
+        if target_block == self.block_number {
             return;
         }
 
-        let current_state = std::mem::take(&mut self.current);
-        self.previous = if target_block.prev() == Some(self.block) {
+        let current_state = std::mem::take(&mut self.pending);
+        self.latest = if target_block.prev() == Some(self.block_number) {
             current_state
         } else {
             State::default()
         };
-        self.block = target_block;
+        self.block_number = target_block;
     }
 
     fn account(&self, address: Address) -> Option<Account> {
-        let account = self.current.accounts.get(&address).or_else(|| self.previous.accounts.get(&address))?;
+        let account = self.pending.accounts.get(&address).or_else(|| self.latest.accounts.get(&address))?;
         Some(account.clone().to_account(address))
     }
 
     fn slot(&self, address: Address, index: SlotIndex) -> Option<SlotValue> {
         let key = (address, index);
-        let value = self.current.slots.get(&key).or_else(|| self.previous.slots.get(&key))?;
+        let value = self.pending.slots.get(&key).or_else(|| self.latest.slots.get(&key))?;
         Some(*value.value())
     }
 }
@@ -157,8 +151,8 @@ impl Database for RevmSession {
     fn block_hash(&mut self, block_number: u64) -> Result<B256, StratusError> {
         // The parent of the pending block may still be on its way to the permanent storage.
         if let Some(kept) = &self.kept
-            && kept.block.prev() == Some(block_number.into())
-            && let Some(parent_hash) = self.storage.read_pending_parent_hash(kept.block)
+            && kept.block_number.prev() == Some(block_number.into())
+            && let Some(parent_hash) = self.storage.read_pending_parent_hash(kept.block_number)
         {
             return Ok(parent_hash.into());
         }

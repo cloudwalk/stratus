@@ -26,6 +26,8 @@ use stratus::eth::types::Bytes;
 use stratus::eth::types::Hash;
 use stratus::eth::types::Nonce;
 use stratus::eth::types::Signer;
+use stratus::eth::types::SlotIndex;
+use stratus::eth::types::SlotValue;
 use stratus::eth::types::StratusError;
 use stratus::eth::types::TargetState;
 use stratus::eth::types::TransactionInput;
@@ -159,6 +161,21 @@ impl Node {
 
     fn pending_balance(&self, address: Address) -> Wei {
         self.pending_account(address).balance
+    }
+
+    fn pending_slot(&self, address: Address, index: SlotIndex) -> SlotValue {
+        self.storage.read_slot(address, index, TargetState::Pending).expect("read slot").0.value
+    }
+}
+
+impl Drop for Node {
+    /// Stops the executor and flushes RocksDB while the test is still running.
+    ///
+    /// The threads of the EVM pool hold the storage until the process exits. Left to them, the flush runs in whichever
+    /// thread drops the storage last, while the process exit destroys the globals RocksDB reads, and it crashes.
+    fn drop(&mut self) {
+        self.executor.shutdown();
+        self.storage.perm.state.shutdown();
     }
 }
 
@@ -330,19 +347,19 @@ async fn extcodehash_returns_the_hash_of_the_contract_code() {
 /// `BLOCKHASH` of the block before the pending one returns that block hash before and after it is committed.
 #[tokio::test]
 async fn blockhash_returns_the_hash_of_the_parent_block() {
-    // constructor: PUSH1 1, NUMBER, SUB, BLOCKHASH, PUSH1 0, MSTORE, PUSH1 32, PUSH1 0, RETURN
-    const RETURN_PARENT_HASH: [u8; 13] = [0x60, 0x01, 0x43, 0x03, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+    // constructor: PUSH1 1, NUMBER, SUB, BLOCKHASH, PUSH1 0, SSTORE, STOP
+    // The hash goes to slot 0: returned as the contract code, a hash starting with 0xEF fails the deployment.
+    const STORE_PARENT_HASH: [u8; 9] = [0x60, 0x01, 0x43, 0x03, 0x40, 0x60, 0x00, 0x55, 0x00];
     let node = Node::start();
     node.transfer(0, 1).expect("transfer");
 
     // the mined block is in the temporary storage only
     let (block, changes) = node.miner.mine_local(None);
-    let uncommitted_parent = node.deploy(1, &RETURN_PARENT_HASH);
+    let uncommitted_parent = node.deploy(1, &STORE_PARENT_HASH);
     node.miner.commit(CommitItem::Block(Arc::clone(&block)), changes).expect("commit");
-    let committed_parent = node.deploy(2, &RETURN_PARENT_HASH);
+    let committed_parent = node.deploy(2, &STORE_PARENT_HASH);
 
     for contract in [uncommitted_parent, committed_parent] {
-        let code = node.pending_account(contract).bytecode.expect("contract code");
-        assert_eq!(code.original_byte_slice(), block.hash().0.as_slice());
+        assert_eq!(node.pending_slot(contract, SlotIndex::ZERO), SlotValue::from(block.hash().0));
     }
 }
