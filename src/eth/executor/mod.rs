@@ -141,12 +141,10 @@ impl Executor {
             self.storage.load_access_list(access_list);
         }
 
-        let journal_record = JournalRecord::encode(&tx)
-            .inspect_err(|err| tracing::error!(?err, "journal record encoding failed"))
-            .ok();
+        let journal_record = JournalRecord::encode(&tx)?;
 
         // The transaction worker serializes execution and persistence.
-        self.transaction_worker.execute_local_transaction(tx, journal_record).map(|_| ())
+        self.transaction_worker.execute_local_transaction(tx, Some(journal_record)).map(|_| ())
     }
 
     /// Executes a read-only call in the local EVM, without persisting state changes.

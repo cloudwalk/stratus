@@ -46,6 +46,15 @@ impl RecordFile {
         Ok(())
     }
 
+    /// Flushes the written records and syncs the file to durable storage
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    pub(super) fn try_clone(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
+
     fn grow(&mut self, required: usize) -> io::Result<()> {
         self.file.set_len(required.next_power_of_two() as u64)?;
         self.map = Self::map(&self.file)?;

@@ -20,6 +20,7 @@ use crate::eth::storage::permanent::RocksPermanentStorage;
 #[cfg(feature = "metrics")]
 use crate::eth::storage::stratus_storage::label;
 use crate::eth::storage::temporary::journal::JournalRecord;
+use crate::eth::storage::temporary::journal::JournalSyncHandle;
 use crate::eth::storage::temporary::journal::RollingJournal;
 use crate::eth::types::Account;
 use crate::eth::types::Address;
@@ -46,6 +47,8 @@ use crate::eth::types::Wei;
 pub struct InMemoryTemporaryStorage {
     pending_block: RwLock<InMemoryTemporaryStorageState<PendingBlock>>,
     latest_block: RwLock<InMemoryTemporaryStorageState<Arc<Block>>>,
+    /// Serializes pending journal lifecycle changes with pending block updates and transaction saves
+    journal_lifecycle_lock: RwLock<()>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
@@ -55,6 +58,7 @@ impl InMemoryTemporaryStorage {
         Self {
             pending_block: RwLock::new(InMemoryTemporaryStorageState::<PendingBlock>::new(block_number, latest_block.hash(), false)),
             latest_block: RwLock::new(InMemoryTemporaryStorageState::<Arc<Block>>::new(latest_block, State::default(), None)),
+            journal_lifecycle_lock: RwLock::new(()),
             with_journal: AtomicBool::new(false),
         }
     }
@@ -80,6 +84,7 @@ impl InMemoryTemporaryStorage {
     }
 
     pub fn set_pending_header(&self, number: BlockNumber, timestamp: UnixTime) {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
         pending_block.block.header.number = number;
         pending_block.block.header.timestamp = timestamp.into();
@@ -90,6 +95,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
 
     pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.read();
         let pending_block = self.pending_block.try_upgradable_read().ok_or(StorageError::TooLate)?;
 
         // check conflicts
@@ -104,14 +110,38 @@ impl InMemoryTemporaryStorage {
         }
 
         let mut pending_block = RwLockUpgradableReadGuard::<InMemoryTemporaryStorageState<PendingBlock>>::upgrade(pending_block);
+        let journal_sync_handle = self.append_journal_record(&mut pending_block, journal_record)?;
 
-        if let (Some(journal), Some(record)) = (pending_block.journal.as_mut(), journal_record) {
-            let _ = journal.append(record).inspect_err(|err| tracing::error!(?err, "append to journal failed"));
-        }
         pending_block.state.merge(state);
         pending_block.block.push_transaction(tx);
+        drop(pending_block);
+
+        if let Some(sync_handle) = journal_sync_handle {
+            sync_handle.sync_all()?;
+        }
 
         Ok(())
+    }
+
+    fn append_journal_record(
+        &self,
+        pending_block: &mut InMemoryTemporaryStorageState<PendingBlock>,
+        journal_record: Option<&JournalRecord>,
+    ) -> Result<Option<JournalSyncHandle>, StorageError> {
+        if !self.with_journal.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+
+        let record = journal_record.ok_or_else(|| StorageError::Journal {
+            err: anyhow::anyhow!("journal record is missing for a journaled pending block"),
+        })?;
+        let journal = pending_block.journal.as_mut().ok_or_else(|| StorageError::Journal {
+            err: anyhow::anyhow!("pending journal is unavailable"),
+        })?;
+        let sync_handle = journal.sync_handle()?;
+        journal.append(record)?;
+
+        Ok(Some(sync_handle))
     }
 
     pub fn read_pending_executions(&self) -> Vec<TransactionExecution> {
@@ -119,13 +149,17 @@ impl InMemoryTemporaryStorage {
     }
 
     /// Starts journaling the pending block and every block after it
-    pub fn start_journal(&self) {
+    pub fn start_journal(&self) -> Result<(), StorageError> {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
+        let journal = RollingJournal::create(pending_block.block.header)?;
+        pending_block.journal = Some(journal);
         self.with_journal.store(true, Ordering::Relaxed);
-        pending_block.journal = InMemoryTemporaryStorageState::create_journal(pending_block.block.header);
+        Ok(())
     }
 
     pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
@@ -137,11 +171,8 @@ impl InMemoryTemporaryStorage {
         let tx_root = pending_block.block.tx_root();
         let block_hash = hash_override.unwrap_or_else(|| pending_block.block.compute_hash(tx_root));
 
-        let next_state = InMemoryTemporaryStorageState::<PendingBlock>::new(
-            pending_block.block.header.number.next_block_number(),
-            block_hash,
-            self.with_journal.load(Ordering::Relaxed),
-        );
+        let next_state = InMemoryTemporaryStorageState::<PendingBlock>::new(pending_block.block.header.number.next_block_number(), block_hash, false);
+        let next_pending_header = next_state.block.header;
 
         let mut latest = self.latest_block.write();
 
@@ -155,6 +186,13 @@ impl InMemoryTemporaryStorage {
             let latest = RwLockWriteGuard::<InMemoryTemporaryStorageState<Arc<Block>>>::downgrade(latest);
             (Arc::clone(&latest.block), latest.state.clone())
         };
+
+        let journal = self
+            .with_journal
+            .load(Ordering::Relaxed)
+            .then(|| InMemoryTemporaryStorageState::<PendingBlock>::create_journal(next_pending_header))
+            .flatten();
+        self.pending_block.write().journal = journal;
 
         (finished_block, state)
     }
@@ -286,6 +324,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
     #[cfg(feature = "dev")]
     pub fn reset(&self, parent_block: Block) {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending = self.pending_block.write();
         pending.reset(parent_block.hash());
         pending.journal = self
