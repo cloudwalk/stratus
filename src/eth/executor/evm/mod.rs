@@ -21,7 +21,7 @@ use revm_inspectors::tracing::TransactionContext;
 use session::RevmSession;
 pub use types::GeneralRevm;
 use util::default_trace;
-use util::enhance_trace_with_decoded_errors;
+use util::enhance_call_frame_errors;
 
 use crate::eth::executor::ExecutionMetrics;
 use crate::eth::executor::ExecutionResult;
@@ -100,9 +100,9 @@ impl Evm {
             opts,
             trace_unsuccessful_only,
         } = input;
-        let tracer_type = opts.tracer.as_ref().ok_or_else(|| anyhow!("no tracer type provided"))?;
+        let tracer_type = opts.tracer.as_ref();
 
-        if matches!(tracer_type, GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::NoopTracer)) {
+        if matches!(tracer_type, Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::NoopTracer))) {
             return Ok(NoopFrame::default().into());
         }
 
@@ -159,9 +159,9 @@ impl Evm {
         let mut evm = evm.with_inspector(&mut inspector);
 
         evm.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-        let tx = std::mem::take(&mut evm.tx);
-        let block_env = evm.block.clone();
+        let tx: revm::context::TxEnv = std::mem::take(&mut evm.tx);
         let res = evm.inspect_tx(tx.clone())?;
+        let block_env = evm.ctx.block;
 
         let tx_context = TransactionContext {
             block_hash: Some(block_hash),
@@ -176,7 +176,9 @@ impl Evm {
                 err => anyhow!(err.to_string()).into(),
             })?;
 
-        enhance_trace_with_decoded_errors(&mut trace);
+        if let GethTrace::CallTracer(call_frame) = &mut trace {
+            enhance_call_frame_errors(call_frame);
+        }
 
         Ok(trace)
     }
