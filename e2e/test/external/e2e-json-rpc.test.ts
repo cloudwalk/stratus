@@ -17,7 +17,6 @@ import {
     ZERO,
     deployTestContractBalances,
     deployTestContractBlockTimestamp,
-    deployTestRevertReason,
     fromHexTimestamp,
     prepareSignedTx,
     send,
@@ -33,6 +32,7 @@ import {
     subscribeAndGetEventWithContract,
     toHex,
     toPaddedHex,
+    traceRevertWithKnownError,
 } from "../helpers/rpc";
 
 describe("JSON-RPC", () => {
@@ -519,24 +519,7 @@ describe("JSON-RPC", () => {
 
         describe("debug_traceTransaction", () => {
             it("callTracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
-
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
-                });
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
-
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    { tracer: "callTracer" },
-                ]);
+                const { trace } = await traceRevertWithKnownError({ tracer: "callTracer" });
 
                 expect(trace.data.result.from).to.eq("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
                 expect(trace.data.result.input).to.eq("0x2b3d7bd2");
@@ -547,24 +530,7 @@ describe("JSON-RPC", () => {
             });
 
             it("4byteTracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
-
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
-                });
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
-
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    { tracer: "4byteTracer" },
-                ]);
+                const { trace } = await traceRevertWithKnownError({ tracer: "4byteTracer" });
 
                 expect(trace.data.result["0x2b3d7bd2-0"]).to.eq(1);
             });
@@ -602,78 +568,27 @@ describe("JSON-RPC", () => {
             });
 
             it("noopTracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
-
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
-                });
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
-
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    { tracer: "noopTracer" },
-                ]);
+                const { trace } = await traceRevertWithKnownError({ tracer: "noopTracer" });
 
                 expect(trace.data.result).to.be.empty;
             });
 
             it("muxTracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
-
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
+                const { trace } = await traceRevertWithKnownError({
+                    tracer: "muxTracer",
+                    tracerConfig: { noopTracer: null, "4byteTracer": null },
                 });
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
-
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    {
-                        tracer: "muxTracer",
-                        tracerConfig: { noopTracer: null, "4byteTracer": null },
-                    },
-                ]);
 
                 expect(trace.data.result["4byteTracer"]["0x2b3d7bd2-0"]).to.eq(1);
                 expect(trace.data.result.noopTracer).to.be.empty;
             });
 
             it("flatCallTracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
-
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
-                });
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
-
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    { tracer: "flatCallTracer" },
-                ]);
+                const { trace, txReceipt, contract } = await traceRevertWithKnownError({ tracer: "flatCallTracer" });
                 const result = trace.data.result[0];
                 expect(result.action.from).to.eq("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
                 expect(result.action.callType).to.eq("call");
-                expect(result.action.gas).to.eq("0x52fc");
+                expect(result.action.gas).to.eq("0x5f5e100");
                 expect(result.action.input).to.eq("0x2b3d7bd2");
                 expect(result.action.to).to.eq((await contract.getAddress()).toLowerCase());
                 expect(result.action.value).to.eq("0x0");
@@ -687,23 +602,48 @@ describe("JSON-RPC", () => {
                 expect(result.type).to.eq("call");
             });
 
-            it("simple JS tracer", async () => {
-                const contract = await deployTestRevertReason();
-                await sendEvmMine();
-                await contract.waitForDeployment();
+            it("stateGasTracer", async () => {
+                const { trace, txReceipt } = await traceRevertWithKnownError({ tracer: "stateGasTracer" });
 
-                const signedTx = await prepareSignedTx({
-                    contract,
-                    account: ALICE,
-                    methodName: "revertWithKnownError",
-                    methodParameters: [],
+                expect(trace.data.result.gasUsed).to.eq(toHex(txReceipt!.gasUsed));
+                expect(trace.data.result.executionGasUsed).to.eq(toHex(txReceipt!.gasUsed));
+                expect(trace.data.result.stateGasUsed).to.eq(ZERO);
+                expect(trace.data.result.gasRefund).to.eq(ZERO);
+            });
+
+            it("erc7562Tracer", async () => {
+                const { trace, txReceipt, contract } = await traceRevertWithKnownError({ tracer: "erc7562Tracer" });
+                const result = trace.data.result;
+                expect(result.type).to.eq("CALL");
+                expect(result.from).to.eq("0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+                expect(result.to).to.eq((await contract.getAddress()).toLowerCase());
+                expect(result.input).to.eq("0x2b3d7bd2");
+                expect(result.output).to.eq("0x22aa4404");
+                expect(result.value).to.eq(ZERO);
+                expect(result.gasUsed).to.eq(toHex(txReceipt!.gasUsed));
+                expect(result.error).to.eq("execution reverted");
+                expect(result.outOfGas).to.be.false;
+                expect(result.accessedSlots).to.deep.eq({
+                    reads: {},
+                    writes: {},
+                    transientReads: {},
+                    transientWrites: {},
                 });
+                expect(result.extCodeAccessInfo).to.deep.eq([]);
+                expect(result.usedOpcodes["0xfd"]).to.be.greaterThan(0);
+            });
 
-                const txHash = await sendRawTransaction(signedTx);
-                await sendEvmMine();
+            it("default tracer", async () => {
+                const { trace, txReceipt } = await traceRevertWithKnownError({});
 
-                const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
+                expect(trace.data.result.failed).to.be.true;
+                expect(trace.data.result.gas).to.eq(Number(txReceipt!.gasUsed));
+                expect(trace.data.result.returnValue).to.eq("0x22aa4404");
+                expect(trace.data.result.structLogs.length).to.be.greaterThan(0);
+                expect(trace.data.result.structLogs[0].op).to.be.a("string");
+            });
 
+            it("simple JS tracer", async () => {
                 // Simple JS tracer that counts opcodes
                 const jsTracer = `{
                     count: 0,
@@ -712,10 +652,7 @@ describe("JSON-RPC", () => {
                     result: function(ctx, db) { return this.count }
                 }`;
 
-                const trace = await sendAndGetFullResponse("debug_traceTransaction", [
-                    txReceipt?.hash,
-                    { tracer: jsTracer },
-                ]);
+                const { trace } = await traceRevertWithKnownError({ tracer: jsTracer });
 
                 // Should have executed some opcodes
                 expect(trace.data.result).to.be.a("number");

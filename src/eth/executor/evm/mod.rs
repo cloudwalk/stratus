@@ -4,8 +4,6 @@ mod util;
 
 use std::sync::Arc;
 
-use alloy_consensus::transaction::TransactionInfo;
-use alloy_rpc_types_trace::geth::FourByteFrame;
 use alloy_rpc_types_trace::geth::GethDebugBuiltInTracerType;
 use alloy_rpc_types_trace::geth::GethDebugTracerType;
 use alloy_rpc_types_trace::geth::GethTrace;
@@ -17,15 +15,13 @@ use revm::InspectEvm;
 use revm::context::result::ExecResultAndState;
 use revm::context::result::ExecutionResult as RevmExecResult;
 use revm::database::CacheDB;
-use revm_inspectors::tracing::FourByteInspector;
-use revm_inspectors::tracing::MuxInspector;
-use revm_inspectors::tracing::TracingInspector;
-use revm_inspectors::tracing::TracingInspectorConfig;
-use revm_inspectors::tracing::js::JsInspector;
+use revm_inspectors::tracing::DebugInspector;
+use revm_inspectors::tracing::DebugInspectorError;
+use revm_inspectors::tracing::TransactionContext;
 use session::RevmSession;
 pub use types::GeneralRevm;
 use util::default_trace;
-use util::enhance_trace_with_decoded_errors;
+use util::enhance_call_frame_errors;
 
 use crate::eth::executor::ExecutionMetrics;
 use crate::eth::executor::ExecutionResult;
@@ -104,9 +100,9 @@ impl Evm {
             opts,
             trace_unsuccessful_only,
         } = input;
-        let tracer_type = opts.tracer.ok_or_else(|| anyhow!("no tracer type provided"))?;
+        let tracer_type = opts.tracer.as_ref();
 
-        if matches!(tracer_type, GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::NoopTracer)) {
+        if matches!(tracer_type, Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::NoopTracer))) {
             return Ok(NoopFrame::default().into());
         }
 
@@ -136,14 +132,7 @@ impl Evm {
                 })
             })?;
 
-        let tx_info = TransactionInfo {
-            block_hash: Some(block.hash().0.0.into()),
-            block_timestamp: Some(*block.timestamp()),
-            hash: Some(tx_hash.0.0.into()),
-            index: mined_data.map(|data| data.index.into()),
-            block_number: Some(block.number().as_u64()),
-            base_fee: None,
-        };
+        let block_hash = block.hash().0;
         let inspect_input: TransactionExecutionInput = tx.input;
         let target = inspect_input.block_number.prev().unwrap_or_default();
         self.evm.journaled_state.database.reset(TargetState::Past(target));
@@ -166,73 +155,31 @@ impl Evm {
             evm.transact_commit(tx)?;
         }
 
-        let trace_result: GethTrace = match tracer_type {
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FourByteTracer) => {
-                let mut inspector = FourByteInspector::default();
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                evm_with_inspector.inspect_tx(tx)?;
-                FourByteFrame::from(&inspector).into()
-            }
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::CallTracer) => {
-                let call_config = opts.tracer_config.into_call_config()?;
-                let mut inspector = TracingInspector::new(TracingInspectorConfig::from_geth_call_config(&call_config));
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                let res = evm_with_inspector.inspect_tx(tx)?;
-                let mut trace = inspector.geth_builder().geth_call_traces(call_config, res.result.tx_gas_used()).into();
-                enhance_trace_with_decoded_errors(&mut trace);
-                trace
-            }
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::PreStateTracer) => {
-                let prestate_config = opts.tracer_config.into_pre_state_config()?;
-                let mut inspector = TracingInspector::new(TracingInspectorConfig::from_geth_prestate_config(&prestate_config));
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                let res = evm_with_inspector.inspect_tx(tx)?;
+        let mut inspector = DebugInspector::new(opts).map_err(|err| anyhow!(err.to_string()))?;
+        let mut evm = evm.with_inspector(&mut inspector);
 
-                inspector.geth_builder().geth_prestate_traces(&res, &prestate_config, &cache_db)?.into()
-            }
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::NoopTracer) => NoopFrame::default().into(),
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::MuxTracer) => {
-                let mux_config = opts.tracer_config.into_mux_config()?;
-                let mut inspector = MuxInspector::try_from_config(mux_config).map_err(|e| anyhow!(e))?;
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                let res = evm_with_inspector.inspect_tx(tx)?;
-                inspector.try_into_mux_frame(&res, &cache_db, tx_info)?.into()
-            }
-            GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FlatCallTracer) => {
-                let flat_call_config = opts.tracer_config.into_flat_call_config()?;
-                let mut inspector = TracingInspector::new(TracingInspectorConfig::from_flat_call_config(&flat_call_config));
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                let res = evm_with_inspector.inspect_tx(tx)?;
-                inspector
-                    .with_transaction_gas_limit(res.result.tx_gas_used())
-                    .into_parity_builder()
-                    .into_localized_transaction_traces(tx_info)
-                    .into()
-            }
-            GethDebugTracerType::JsTracer(code) => {
-                let mut inspector = JsInspector::new(code, opts.tracer_config.into_json()).map_err(|e| anyhow!(e.to_string()))?;
-                let mut evm_with_inspector = evm.with_inspector(&mut inspector);
-                evm_with_inspector.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
-                let tx = std::mem::take(&mut evm_with_inspector.tx);
-                let block = std::mem::take(&mut evm_with_inspector.block);
-                let res = evm_with_inspector.inspect_tx(tx.clone())?;
-                GethTrace::JS(inspector.json_result(res, &tx, &block, &cache_db).map_err(|e| anyhow!(e.to_string()))?)
-            }
-            GethDebugTracerType::BuiltInTracer(tracer) => {
-                return Err(anyhow!("tracer {tracer:?} is not implemented").into());
-            }
+        evm.fill_env(inspect_input, self.evm_config.transaction_max_gas_limit);
+        let tx: revm::context::TxEnv = std::mem::take(&mut evm.tx);
+        let res = evm.inspect_tx(tx.clone())?;
+        let block_env = evm.ctx.block;
+
+        let tx_context = TransactionContext {
+            block_hash: Some(block_hash),
+            tx_index: mined_data.map(|data| data.index.0 as usize),
+            tx_hash: Some(tx_hash.0),
         };
 
-        Ok(trace_result)
+        let mut trace = inspector
+            .get_result(Some(tx_context), &tx, &block_env, &res, &mut cache_db)
+            .map_err(|err| match err {
+                DebugInspectorError::Database(err) => err,
+                err => anyhow!(err.to_string()).into(),
+            })?;
+
+        if let GethTrace::CallTracer(call_frame) = &mut trace {
+            enhance_call_frame_errors(call_frame);
+        }
+
+        Ok(trace)
     }
 }

@@ -1,5 +1,6 @@
 use alloy_primitives::U256;
 use alloy_rpc_types_trace::geth::CallFrame;
+use alloy_rpc_types_trace::geth::DefaultFrame;
 use alloy_rpc_types_trace::geth::FourByteFrame;
 use alloy_rpc_types_trace::geth::GethDebugBuiltInTracerType;
 use alloy_rpc_types_trace::geth::GethDebugTracerType;
@@ -24,11 +25,12 @@ use crate::eth::executor::evm::GeneralRevm;
 use crate::eth::types::Address;
 use crate::ext::OptionExt;
 
-pub fn default_trace(tracer_type: GethDebugTracerType, tx: TransactionExecution) -> GethTrace {
+pub fn default_trace(tracer_type: Option<&GethDebugTracerType>, tx: TransactionExecution) -> GethTrace {
     match tracer_type {
-        GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FourByteTracer) => FourByteFrame::default().into(),
+        None => DefaultFrame::default().into(),
+        Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FourByteTracer)) => FourByteFrame::default().into(),
         // HACK: Spoof empty call frame to prevent Blockscout from retrying unnecessary trace calls
-        GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::CallTracer) => {
+        Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::CallTracer)) => {
             let (typ, to) = match tx.input.to {
                 Some(_) => ("CALL".to_string(), tx.input.to.map_into()),
                 None => ("CREATE".to_string(), tx.output.deployed_contract_address.map_into()),
@@ -42,26 +44,14 @@ pub fn default_trace(tracer_type: GethDebugTracerType, tx: TransactionExecution)
             }
             .into()
         }
-        GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::MuxTracer) => MuxFrame::default().into(),
-        GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FlatCallTracer) => FlatCallFrame::default().into(),
+        Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::MuxTracer)) => MuxFrame::default().into(),
+        Some(GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FlatCallTracer)) => FlatCallFrame::default().into(),
         _ => NoopFrame::default().into(),
     }
 }
 
-/// Enhances a GethTrace with decoded error information.
-pub fn enhance_trace_with_decoded_errors(trace: &mut GethTrace) {
-    match trace {
-        GethTrace::CallTracer(call_frame) => {
-            enhance_call_frame_errors(call_frame);
-        }
-        _ => {
-            // Other trace types don't have call frames with errors to decode
-        }
-    }
-}
-
 /// Enhances a single CallFrame and recursively enhances all nested calls.
-fn enhance_call_frame_errors(frame: &mut CallFrame) {
+pub fn enhance_call_frame_errors(frame: &mut CallFrame) {
     if let Some(error) = frame.error.as_ref()
         && let Some(decoded_error) = frame.output.as_ref().and_then(|output| codegen::error_sig_opt(output))
     {

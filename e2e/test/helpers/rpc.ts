@@ -27,7 +27,7 @@ import {
     TestContractDenseStorage,
     TestEvmInput,
 } from "../../typechain-types";
-import { Account, BOB, CHARLIE } from "./account";
+import { ALICE, Account, BOB, CHARLIE } from "./account";
 import { currentMiningIntervalInMs, currentNetwork, isStratus } from "./network";
 
 // -----------------------------------------------------------------------------
@@ -453,6 +453,27 @@ export async function prepareSignedTx(props: {
         },
     );
     return await account.signer().signTransaction(tx);
+}
+
+// Traces a call to TestRevertReason.revertWithKnownError with the given tracer options
+export async function traceRevertWithKnownError(options: Record<string, unknown>) {
+    const contract = await deployTestRevertReason();
+    await sendEvmMine();
+    await contract.waitForDeployment();
+
+    const signedTx = await prepareSignedTx({
+        contract,
+        account: ALICE,
+        methodName: "revertWithKnownError",
+        methodParameters: [],
+    });
+    const txHash = await sendRawTransaction(signedTx);
+    await sendEvmMine();
+    const txReceipt = await ETHERJS.getTransactionReceipt(txHash);
+
+    const trace = await sendAndGetFullResponse("debug_traceTransaction", [txReceipt?.hash, options]);
+
+    return { trace, txReceipt, contract };
 }
 
 interface Receipts {
