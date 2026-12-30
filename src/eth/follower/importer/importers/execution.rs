@@ -6,6 +6,7 @@ use crate::GlobalState;
 use crate::eth::executor::Executor;
 use crate::eth::follower::importer::importers::ImportData;
 use crate::eth::follower::importer::importers::ImporterWorker;
+use crate::eth::follower::importer::importers::normalize_block;
 use crate::eth::follower::importer::importers::reexecute_imported_transactions;
 use crate::eth::follower::importer::send_block_to_kafka;
 use crate::eth::miner::Miner;
@@ -48,8 +49,11 @@ impl ImporterWorker for ReexecutionWorker {
             }
         }
 
-        let (mined_block, changes) = self.miner.mine_local();
+        let (mut mined_block, changes) = self.miner.mine_local(Some(block.hash()));
         tracing::info!(number = %mined_block.number(), "mined imported block");
+
+        // overwrite resulting block's header. can remove after the entire cluster is updated
+        normalize_block(&mut mined_block, &block.header);
 
         if let Err(e) = compare_with_imported(&mined_block, &block) {
             let message = GlobalState::shutdown_from(TASK_NAME, "imported block mismatch between leader and follower");

@@ -10,6 +10,7 @@ use crate::eth::follower::importer::fetchers::DataFetcher;
 use crate::eth::follower::importer::fetchers::fake_leader::FakeLeaderFetcher;
 use crate::eth::follower::importer::importers::ImportData;
 use crate::eth::follower::importer::importers::ImporterWorker;
+use crate::eth::follower::importer::importers::normalize_block;
 use crate::eth::follower::importer::importers::reexecute_imported_transactions;
 use crate::eth::miner::Miner;
 use crate::eth::miner::miner::interval_miner::commit_retry;
@@ -53,7 +54,7 @@ impl ImporterWorker for FakeLeaderWorker {
         }
 
         let miner_guard = self.miner.locks.mine_and_commit.lock();
-        let (mined_block, changes) = self.miner.mine_local();
+        let (mined_block, changes) = self.miner.mine_local(None);
 
         let final_expected_changes = expected_changes.complete(self.storage.as_ref())?.finalize();
         let final_changes = changes.clone().finalize();
@@ -61,6 +62,14 @@ impl ImporterWorker for FakeLeaderWorker {
             tracing::error!(?mined_block, "execution changes result mismatch between leader and fake leader");
             bail!("execution changes mismatch between leader and fake leader")
         }
+
+        let expected_block = if expected_block.hash() == expected_block.number().hash() {
+            let mut normalized = expected_block;
+            normalize_block(&mut normalized, &mined_block.header);
+            normalized
+        } else {
+            expected_block
+        };
 
         if mined_block != expected_block {
             tracing::error!(?mined_block, ?expected_block, "block mismatch between leader and fake leader");
