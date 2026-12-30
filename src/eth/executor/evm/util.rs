@@ -24,7 +24,7 @@ use crate::eth::executor::evm::GeneralRevm;
 use crate::eth::types::Address;
 use crate::ext::OptionExt;
 
-pub fn default_trace(tracer_type: GethDebugTracerType, tx: TransactionExecution) -> GethTrace {
+pub fn default_trace(tracer_type: &GethDebugTracerType, tx: TransactionExecution) -> GethTrace {
     match tracer_type {
         GethDebugTracerType::BuiltInTracer(GethDebugBuiltInTracerType::FourByteTracer) => FourByteFrame::default().into(),
         // HACK: Spoof empty call frame to prevent Blockscout from retrying unnecessary trace calls
