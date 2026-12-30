@@ -47,7 +47,7 @@ async fn journal_public_lifecycle_and_pending_errors() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].as_ref().unwrap().path().extension().is_some_and(|extension| extension == "journal"));
 
-    let mut sync_handle = journal.sync_handle().unwrap();
+    let sync_handle = journal.sync_handle().unwrap();
     journal.append(&record).unwrap();
     drop(journal);
     sync_handle.sync_all().unwrap();
@@ -79,11 +79,8 @@ async fn journal_public_lifecycle_and_pending_errors() {
     assert!(matches!(err, StorageError::Journal { .. }));
 
     let pending_record = JournalRecord::encode(&input).unwrap();
-    let mut pending_sync_handle = temp
-        .save_pending_execution(execution, State::<Complete>::default(), Some(&pending_record))
+    temp.save_pending_execution(execution, State::<Complete>::default(), Some(&pending_record))
         .unwrap();
-    assert!(pending_sync_handle.is_some());
-    pending_sync_handle.as_mut().unwrap().sync_all().unwrap();
     assert_eq!(temp.read_pending_executions().len(), 1);
 
     perm.shutdown().await;

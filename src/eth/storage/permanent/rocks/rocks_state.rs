@@ -187,10 +187,6 @@ impl RocksStorageState {
         Ok(state)
     }
 
-    pub fn is_sync_write_enabled(&self) -> bool {
-        self.enable_sync_write
-    }
-
     #[cfg(test)]
     #[track_caller]
     pub fn new_in_testdir() -> anyhow::Result<(Self, tempfile::TempDir)> {

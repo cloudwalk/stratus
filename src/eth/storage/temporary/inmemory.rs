@@ -47,8 +47,8 @@ use crate::eth::types::Wei;
 pub struct InMemoryTemporaryStorage {
     pending_block: RwLock<InMemoryTemporaryStorageState<PendingBlock>>,
     latest_block: RwLock<InMemoryTemporaryStorageState<Arc<Block>>>,
-    /// Serializes pending journal creation with pending block updates and transaction saves
-    journal_creation_lock: RwLock<()>,
+    /// Serializes pending journal lifecycle changes with pending block updates and transaction saves
+    journal_lifecycle_lock: RwLock<()>,
     /// Whether new pending blocks open a journal
     with_journal: AtomicBool,
 }
@@ -58,7 +58,7 @@ impl InMemoryTemporaryStorage {
         Self {
             pending_block: RwLock::new(InMemoryTemporaryStorageState::<PendingBlock>::new(block_number, latest_block.hash(), false)),
             latest_block: RwLock::new(InMemoryTemporaryStorageState::<Arc<Block>>::new(latest_block, State::default(), None)),
-            journal_creation_lock: RwLock::new(()),
+            journal_lifecycle_lock: RwLock::new(()),
             with_journal: AtomicBool::new(false),
         }
     }
@@ -84,7 +84,7 @@ impl InMemoryTemporaryStorage {
     }
 
     pub fn set_pending_header(&self, number: BlockNumber, timestamp: UnixTime) {
-        let _journal_creation_lock = self.journal_creation_lock.write();
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
         pending_block.block.header.number = number;
         pending_block.block.header.timestamp = timestamp.into();
@@ -94,13 +94,8 @@ impl InMemoryTemporaryStorage {
     // Block and executions
     // -------------------------------------------------------------------------
 
-    pub fn save_pending_execution(
-        &self,
-        tx: TransactionExecution,
-        state: State<Complete>,
-        journal_record: Option<&JournalRecord>,
-    ) -> Result<Option<JournalSyncHandle>, StorageError> {
-        let _journal_creation_lock = self.journal_creation_lock.read();
+    pub fn save_pending_execution(&self, tx: TransactionExecution, state: State<Complete>, journal_record: Option<&JournalRecord>) -> Result<(), StorageError> {
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.read();
         let pending_block = self.pending_block.try_upgradable_read().ok_or(StorageError::TooLate)?;
 
         // check conflicts
@@ -119,8 +114,13 @@ impl InMemoryTemporaryStorage {
 
         pending_block.state.merge(state);
         pending_block.block.push_transaction(tx);
+        drop(pending_block);
 
-        Ok(journal_sync_handle)
+        if let Some(sync_handle) = journal_sync_handle {
+            sync_handle.sync_all()?;
+        }
+
+        Ok(())
     }
 
     fn append_journal_record(
@@ -148,17 +148,9 @@ impl InMemoryTemporaryStorage {
         self.pending_block.read().block.transactions.iter().map(|(_, tx)| tx.clone()).collect()
     }
 
-    /// Waits until every journal sync for the latest block has completed.
-    pub fn wait_for_journal_syncs(&self) {
-        let latest = self.latest_block.read();
-        if let Some(journal) = &latest.journal {
-            journal.wait_for_syncs();
-        }
-    }
-
     /// Starts journaling the pending block and every block after it
     pub fn start_journal(&self) -> Result<(), StorageError> {
-        let _journal_creation_lock = self.journal_creation_lock.write();
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
         let journal = RollingJournal::create(pending_block.block.header)?;
         pending_block.journal = Some(journal);
@@ -167,7 +159,7 @@ impl InMemoryTemporaryStorage {
     }
 
     pub fn finish_pending_block(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {
-        let _journal_creation_lock = self.journal_creation_lock.write();
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending_block = self.pending_block.write();
 
         // This has to happen BEFORE creating the new state, because UnixTimeNow::default() may change the offset.
@@ -332,7 +324,7 @@ impl InMemoryTemporaryStorage {
     // -------------------------------------------------------------------------
     #[cfg(feature = "dev")]
     pub fn reset(&self, parent_block: Block) {
-        let _journal_creation_lock = self.journal_creation_lock.write();
+        let _journal_lifecycle_lock = self.journal_lifecycle_lock.write();
         let mut pending = self.pending_block.write();
         pending.reset(parent_block.hash());
         pending.journal = self

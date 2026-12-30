@@ -19,7 +19,6 @@ use crate::eth::executor::TransactionExecution;
 use crate::eth::executor::types::state::Complete;
 use crate::eth::miner::MinerMode;
 use crate::eth::storage::JournalRecord;
-use crate::eth::storage::JournalSyncHandle;
 use crate::eth::storage::StorageError;
 use crate::eth::storage::StratusStorage;
 use crate::eth::types::Block;
@@ -261,54 +260,22 @@ impl Miner {
         let _save_execution_lock = if is_automine { Some(self.locks.save_execution.lock()) } else { None };
 
         // save execution to temporary storage
-        let mut journal_sync_handle = self.storage.save_execution(tx_execution, state, journal_record)?;
+        self.storage.save_execution(tx_execution, state, journal_record)?;
 
         // notify
         if self.has_pending_tx_subscribers() {
             self.send_pending_tx_notification(&Some(tx_hash));
         }
 
-        let sync_writes_enabled = self.storage.is_perm_sync_write_enabled();
-        if !sync_writes_enabled {
-            Self::sync_journal(false, journal_sync_handle.take())?;
-        }
-
-        let mut is_block_durable = false;
-
         // if automine is enabled, automatically mines a block
-        let commit_result = if is_automine {
+        if is_automine {
             let _mine_and_commit_lock = self.locks.mine_and_commit.lock();
             if not(self.is_paused()) {
                 let (block, changes) = self.mine_local(None);
-                let result = self.commit(CommitItem::Block(block), changes);
-                if result.is_ok() {
-                    is_block_durable = sync_writes_enabled;
-                }
-                Some(result)
-            } else {
-                None
+                self.commit(CommitItem::Block(block), changes)?;
             }
-        } else {
-            None
-        };
-
-        let sync_result = Self::sync_journal(is_block_durable, journal_sync_handle);
-        if let Some(result) = commit_result {
-            result?;
         }
-        sync_result?;
-        Ok(())
-    }
 
-    fn sync_journal(is_block_durable: bool, mut journal_sync_handle: Option<JournalSyncHandle>) -> Result<(), StratusError> {
-        let Some(journal_sync_handle) = journal_sync_handle.as_mut() else {
-            return Ok(());
-        };
-        if is_block_durable {
-            journal_sync_handle.mark_block_durable();
-            return Ok(());
-        }
-        journal_sync_handle.sync_all()?;
         Ok(())
     }
 
@@ -374,11 +341,7 @@ impl Miner {
         // save storage
         self.storage.save_block(block, changes)?;
 
-        if !self.storage.is_perm_sync_write_enabled() {
-            self.storage.wait_for_journal_syncs();
-        }
-
-        // Send notifications after saving the block and syncing the journal
+        // Send notifications after saving the block
         self.send_log_notifications(&block_logs);
         self.send_block_header_notification(&block_header);
 

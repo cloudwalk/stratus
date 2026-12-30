@@ -102,7 +102,7 @@ mod tests {
         }
 
         pub fn mine_block_with_mock_execution(&self, state: State<Complete>) -> BlockNumber {
-            let _ = self.save_execution(self.mock_execution(), state, None).expect("save execution");
+            self.save_execution(self.mock_execution(), state, None).expect("save execution");
 
             let (block, block_changes) = self.finish_pending_block(None);
             let block_number = block.header.number;

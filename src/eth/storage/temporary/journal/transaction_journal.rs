@@ -3,13 +3,10 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
-use parking_lot::Condvar;
-use parking_lot::Mutex;
 use serde::Deserialize;
 
 use crate::eth::storage::StorageError;
@@ -61,106 +58,16 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-/// Flushes pending journal records to durable storage without holding the pending block lock.
+/// Flushes journal records to durable storage.
 #[derive(Debug)]
 pub struct JournalSyncHandle {
     file: File,
-    journal_file: Arc<JournalFile>,
-    durable: bool,
-}
-
-#[derive(Debug)]
-struct JournalFile {
-    path: PathBuf,
-    syncs: Mutex<JournalFileSyncs>,
-    syncs_finished: Condvar,
-}
-
-#[derive(Debug, Default)]
-struct JournalFileSyncs {
-    in_flight: usize,
-    retired: bool,
-    failed: bool,
-}
-
-impl JournalFile {
-    fn new(path: PathBuf) -> Arc<Self> {
-        Arc::new(Self {
-            path,
-            syncs: Mutex::new(JournalFileSyncs::default()),
-            syncs_finished: Condvar::new(),
-        })
-    }
-
-    fn sync_handle(self: &Arc<Self>, file: &RecordFile) -> Result<JournalSyncHandle, StorageError> {
-        let file = file.try_clone().map_err(journal_error)?;
-        self.syncs.lock().in_flight += 1;
-        Ok(JournalSyncHandle {
-            file,
-            journal_file: Arc::clone(self),
-            durable: false,
-        })
-    }
-
-    fn retire(&self) -> Result<(), StorageError> {
-        let mut syncs = self.syncs.lock();
-        syncs.retired = true;
-        if syncs.in_flight == 0 && !syncs.failed {
-            Self::remove(&self.path)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn complete_sync(&self, durable: bool) {
-        let remove = {
-            let mut syncs = self.syncs.lock();
-            syncs.in_flight = syncs.in_flight.saturating_sub(1);
-            syncs.failed |= !durable;
-            if syncs.in_flight == 0 {
-                self.syncs_finished.notify_all();
-            }
-            syncs.retired && syncs.in_flight == 0 && !syncs.failed
-        };
-
-        if remove && let Err(err) = Self::remove(&self.path) {
-            tracing::error!(?err, "failed to retire journal after sync");
-        }
-    }
-
-    fn wait_for_syncs(&self) {
-        let mut syncs = self.syncs.lock();
-        while syncs.in_flight > 0 {
-            self.syncs_finished.wait(&mut syncs);
-        }
-    }
-
-    fn remove(path: &Path) -> Result<(), StorageError> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(journal_error(err)),
-        }
-    }
 }
 
 impl JournalSyncHandle {
-    /// Flushes the journal file to durable storage without holding the pending block lock.
-    pub fn sync_all(&mut self) -> Result<(), StorageError> {
-        self.file.sync_all().map_err(journal_error)?;
-        self.durable = true;
-        Ok(())
-    }
-
-    /// Marks the transaction as durable because its block reached permanent storage with sync writes enabled.
-    pub fn mark_block_durable(&mut self) {
-        self.durable = true;
-    }
-}
-
-impl Drop for JournalSyncHandle {
-    fn drop(&mut self) {
-        self.journal_file.complete_sync(self.durable);
+    /// Flushes the journal file to durable storage.
+    pub fn sync_all(&self) -> Result<(), StorageError> {
+        self.file.sync_all().map_err(journal_error)
     }
 }
 
@@ -169,7 +76,6 @@ impl Drop for JournalSyncHandle {
 pub struct TransactionJournal {
     pub(super) file: RecordFile,
     number: BlockNumber,
-    journal_file: Arc<JournalFile>,
 }
 
 impl TransactionJournal {
@@ -184,22 +90,14 @@ impl TransactionJournal {
         file.sync_all().map_err(journal_error)?;
         fs::rename(&staging_path, &path).map_err(journal_error)?;
         sync_directory(&directory).map_err(journal_error)?;
-        Ok(Self {
-            file,
-            number: header.number,
-            journal_file: JournalFile::new(path),
-        })
+        Ok(Self { file, number: header.number })
     }
 
     /// Opens the journal of a block left on disk
     pub fn open(number: BlockNumber) -> Result<Self, StorageError> {
         let path = Self::path(number);
         let file = RecordFile::open(&path).map_err(journal_error)?;
-        Ok(Self {
-            file,
-            number,
-            journal_file: JournalFile::new(path),
-        })
+        Ok(Self { file, number })
     }
 
     /// Returns the block number of the journaled block.
@@ -215,14 +113,10 @@ impl TransactionJournal {
         self.file.append(&record.0).map_err(journal_error)
     }
 
-    /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
+    /// Returns a handle that flushes pending records to durable storage.
     pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
-        self.journal_file.sync_handle(&self.file)
-    }
-
-    /// Waits until every sync handle for this journal has completed.
-    pub fn wait_for_syncs(&self) {
-        self.journal_file.wait_for_syncs();
+        let file = self.file.try_clone().map_err(journal_error)?;
+        Ok(JournalSyncHandle { file })
     }
 
     /// Reads the journaled block, with its transactions up to the first unreadable record.
@@ -243,13 +137,17 @@ impl TransactionJournal {
         Ok(JournalBlock { header, transactions })
     }
 
-    /// Removes the journal file from disk, deferring removal while sync handles are in flight.
+    /// Removes the journal file from disk.
     pub fn retire(self) -> Result<(), StorageError> {
-        self.journal_file.retire()
+        Self::remove_file(self.number)
     }
 
-    fn retire_file(&self) -> Result<(), StorageError> {
-        self.journal_file.retire()
+    fn remove_file(number: BlockNumber) -> Result<(), StorageError> {
+        match fs::remove_file(Self::path(number)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(journal_error(err)),
+        }
     }
 
     /// Iterates over the journals on disk from the lowest block up to the first block without a journal.
@@ -287,14 +185,9 @@ impl RollingJournal {
         self.journal.append(record)
     }
 
-    /// Returns a handle that flushes pending records to durable storage without holding the pending block lock.
+    /// Returns a handle that flushes pending records to durable storage.
     pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
         self.journal.sync_handle()
-    }
-
-    /// Waits until every sync handle for this journal has completed.
-    pub fn wait_for_syncs(&self) {
-        self.journal.wait_for_syncs();
     }
 
     /// Counts journal files for blocks newer than this journal's block.
@@ -315,10 +208,7 @@ impl Drop for RollingJournal {
     /// latest block and the pending block, so this block is already durable in permanent storage.
     fn drop(&mut self) {
         if self.newer_journal_count() >= 2 {
-            let _ = self
-                .journal
-                .retire_file()
-                .inspect_err(|err| tracing::error!(?err, "failed to retire journal on drop"));
+            let _ = TransactionJournal::remove_file(self.journal.number).inspect_err(|err| tracing::error!(?err, "failed to retire journal on drop"));
         }
     }
 }
