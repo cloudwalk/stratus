@@ -71,7 +71,7 @@ impl From<Account> for RevmAccountInfo {
             account_id: None,
             nonce: value.nonce.into(),
             balance: value.balance.into(),
-            code_hash: KECCAK_EMPTY,
+            code_hash: value.bytecode.as_ref().map_or(KECCAK_EMPTY, Bytecode::hash_slow),
             code: value.bytecode,
         }
     }
