@@ -10,7 +10,6 @@ pub use stratus_storage::StratusStorage;
 pub use temporary::InMemoryTemporaryStorage;
 pub use temporary::JournalBlock;
 pub use temporary::JournalRecord;
-pub use temporary::JournalSyncHandle;
 pub use temporary::TransactionJournal;
 pub use types::FoundAt;
 mod cache;

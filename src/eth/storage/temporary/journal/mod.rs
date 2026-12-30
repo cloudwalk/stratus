@@ -3,8 +3,8 @@
 
 pub use transaction_journal::JournalBlock;
 pub use transaction_journal::JournalRecord;
-pub use transaction_journal::JournalSyncHandle;
-pub use transaction_journal::RollingJournal;
+pub(super) use transaction_journal::JournalSyncHandle;
+pub(super) use transaction_journal::RollingJournal;
 pub use transaction_journal::TransactionJournal;
 
 mod record_file;

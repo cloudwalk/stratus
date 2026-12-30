@@ -47,10 +47,8 @@ async fn journal_public_lifecycle_and_pending_errors() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].as_ref().unwrap().path().extension().is_some_and(|extension| extension == "journal"));
 
-    let sync_handle = journal.sync_handle().unwrap();
     journal.append(&record).unwrap();
     drop(journal);
-    sync_handle.sync_all().unwrap();
 
     let mut journals = TransactionJournal::journaled_blocks().unwrap();
     let mut journal = journals.next().unwrap().unwrap();

@@ -60,7 +60,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 
 /// Flushes journal records to durable storage.
 #[derive(Debug)]
-pub struct JournalSyncHandle {
+pub(in crate::eth::storage::temporary) struct JournalSyncHandle {
     file: File,
 }
 
@@ -95,8 +95,7 @@ impl TransactionJournal {
 
     /// Opens the journal of a block left on disk
     pub fn open(number: BlockNumber) -> Result<Self, StorageError> {
-        let path = Self::path(number);
-        let file = RecordFile::open(&path).map_err(journal_error)?;
+        let file = RecordFile::open(&Self::path(number)).map_err(journal_error)?;
         Ok(Self { file, number })
     }
 
@@ -114,7 +113,7 @@ impl TransactionJournal {
     }
 
     /// Returns a handle that flushes pending records to durable storage.
-    pub fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
+    fn sync_handle(&self) -> Result<JournalSyncHandle, StorageError> {
         let file = self.file.try_clone().map_err(journal_error)?;
         Ok(JournalSyncHandle { file })
     }
@@ -171,7 +170,7 @@ impl TransactionJournal {
 
 /// Journal of the pending block, removed once its block is durable in permanent storage.
 #[derive(Debug)]
-pub struct RollingJournal {
+pub(in crate::eth::storage::temporary) struct RollingJournal {
     pub(super) journal: TransactionJournal,
 }
 
