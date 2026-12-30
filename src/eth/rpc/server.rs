@@ -953,7 +953,7 @@ pub(crate) fn stratus_get_block_and_receipts(params: Params<'_>, ctx: Arc<RpcCon
         }),
         ResponseFormat::Alloy => ctx.server.storage.read_block(filter)?.map(|block| {
             tracing::info!(%filter, "block with transactions found");
-            let receipts = block.transactions.iter().cloned().map(AlloyReceipt::from).collect::<Vec<_>>();
+            let receipts = block.transactions.values().cloned().map(AlloyReceipt::from).collect::<Vec<_>>();
             json!({
                 "block": block.to_json_rpc_with_full_transactions(),
                 "receipts": receipts,

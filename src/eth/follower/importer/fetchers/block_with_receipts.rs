@@ -3,6 +3,8 @@ use std::sync::Arc;
 use alloy_rpc_types_eth::BlockTransactions;
 use anyhow::anyhow;
 use anyhow::bail;
+use indexmap::IndexMap;
+use itertools::Itertools;
 
 use crate::eth::executor::ExecutionResult;
 use crate::eth::executor::TransactionExecution;
@@ -85,7 +87,7 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
         }
     }
 
-    let mut transactions_mined = Vec::with_capacity(transactions.len());
+    let mut transactions_mined = IndexMap::with_capacity(transactions.len());
     let mut first_log_index = Index::ZERO;
     for (tx, receipt) in transactions.into_iter().zip(receipts.iter()) {
         let tx_input: TransactionInput = tx.try_into()?;
@@ -118,7 +120,8 @@ fn from_alloy(block: ExternalBlock, mut receipts: Vec<ExternalReceipt>) -> anyho
         let execution = TransactionExecution::new(tx_input.transaction_info, tx_input.signature, execution_input, output);
 
         let logs_len = execution.output.logs.len() as u64;
-        transactions_mined.push(TransactionMined::from_execution(execution, block_hash, Index(tx_index), first_log_index));
+        let transaction_mined = TransactionMined::from_execution(execution, block_hash, Index(tx_index), first_log_index);
+        transactions_mined.insert(transaction_mined.info.hash, transaction_mined);
         first_log_index += Index(logs_len);
     }
 
@@ -161,9 +164,9 @@ impl DataFetcher for BlockWithReceiptsFetcher {
             BlockAndReceiptsResponse::Alloy(response) => from_alloy(response.block, response.receipts),
             BlockAndReceiptsResponse::Stratus(block) => {
                 let block: Block = (*block).into();
-                for window in block.transactions.windows(2) {
-                    let tx_index = window[0].mined_data.index.0;
-                    let next_tx_index = window[1].mined_data.index.0;
+                for (this_tx, next_tx) in block.transactions.values().tuple_windows() {
+                    let tx_index = this_tx.mined_data.index.0;
+                    let next_tx_index = next_tx.mined_data.index.0;
                     if tx_index + 1 != next_tx_index {
                         tracing::error!(tx_index, next_tx_index, "two consecutive transactions must have consecutive indices");
                     }

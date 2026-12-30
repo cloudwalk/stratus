@@ -87,7 +87,7 @@ pub async fn send_block_to_kafka(kafka_connector: &Option<KafkaConnector>, block
     if let Some(kafka_conn) = kafka_connector {
         let events = block
             .transactions
-            .iter()
+            .values()
             .flat_map(|tx| transaction_to_events(block.header.timestamp, Cow::Borrowed(tx)));
 
         kafka_conn.send_buffered(events, 50).await?;
@@ -272,6 +272,7 @@ mod tests {
     use std::sync::Arc;
 
     use hash_hasher::HashBuildHasher;
+    use indexmap::IndexMap;
 
     use super::BlockchainClient;
     use crate::eth::executor::State;
@@ -375,7 +376,7 @@ mod tests {
         let fetched_3 = (
             BlockRocksdb::from(Block::new(
                 BlockHeader::new(BlockNumber::from(3u64), Hash::ZERO, Hash::ZERO, Hash::ZERO, UnixTime::from(0u64), 0.into()),
-                Vec::new(),
+                IndexMap::new(),
             )),
             block_changes_nonce_only(address),
         );

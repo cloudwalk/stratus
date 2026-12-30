@@ -42,7 +42,7 @@ cfg_if::cfg_if! {
 #[derive(strum::AsRefStr)]
 pub enum CommitItem {
     /// A block
-    Block(Block),
+    Block(Arc<Block>),
     /// A block that wasn't executed in this node and instead contains all changes already pre-computed
     ReplicationBlock(Block),
 }
@@ -290,7 +290,7 @@ impl Miner {
 
     /// Mines local transactions.
     #[timed(miner_mine_local)]
-    pub fn mine_local(&self, hash_override: Option<Hash>) -> (Block, State<Complete>) {
+    pub fn mine_local(&self, hash_override: Option<Hash>) -> (Arc<Block>, State<Complete>) {
         #[cfg(feature = "tracing")]
         let _span = info_span!("miner::mine_local", block_number = field::Empty).entered();
 
@@ -301,23 +301,23 @@ impl Miner {
         let (block, changes) = self.storage.finish_pending_block(hash_override);
         Span::with(|s| s.rec_str("block_number", &block.header.number));
 
-        (block.into(), changes)
+        (block, changes)
     }
 
     #[timed(miner_commit, labels(item = || item.as_ref()))]
     pub fn commit(&self, item: CommitItem, changes: State<Complete>) -> anyhow::Result<(), StorageError> {
         match item {
-            CommitItem::Block(block) => self.commit_block(block, changes),
+            CommitItem::Block(block) => self.commit_block(&block, changes),
             CommitItem::ReplicationBlock(block) => {
                 self.storage.set_pending_header(block.number(), block.timestamp());
                 self.storage.finish_pending_block(Some(block.hash()));
-                self.commit_block(block, changes)
+                self.commit_block(&block, changes)
             }
         }
     }
 
     /// Persists a mined block to permanent storage and prepares new block.
-    pub fn commit_block(&self, block: Block, changes: State<Complete>) -> anyhow::Result<(), StorageError> {
+    pub fn commit_block(&self, block: &Block, changes: State<Complete>) -> anyhow::Result<(), StorageError> {
         let block_number = block.number();
 
         // track
@@ -445,9 +445,9 @@ pub mod interval_miner {
         warn_task_rx_closed(TASK_NAME);
     }
 
-    pub fn commit_retry(miner: &Miner, block: Block, changes: State<Complete>, _miner_guard: MutexGuard<()>) {
+    pub fn commit_retry(miner: &Miner, block: Arc<Block>, changes: State<Complete>, _miner_guard: MutexGuard<()>) {
         loop {
-            match miner.commit(CommitItem::Block(block.clone()), changes.clone()) {
+            match miner.commit(CommitItem::Block(Arc::clone(&block)), changes.clone()) {
                 Ok(_) => break,
                 Err(e) => {
                     tracing::error!(reason = ?e, "failed to commit block");

@@ -28,9 +28,9 @@ pub struct TransactionMinedRocksdb {
     pub transaction_index: IndexRocksdb,
 }
 
-impl From<TransactionMined> for TransactionMinedRocksdb {
-    fn from(item: TransactionMined) -> Self {
-        let execution = item.execution;
+impl From<&TransactionMined> for TransactionMinedRocksdb {
+    fn from(item: &TransactionMined) -> Self {
+        let execution = &item.execution;
         Self {
             input: TransactionInputRocksdb {
                 tx_type: execution.info.tx_type.map(|inner| inner.as_u64() as u8),
@@ -50,17 +50,17 @@ impl From<TransactionMined> for TransactionMinedRocksdb {
             },
             execution: ExecutionRocksdb::new(
                 execution.input.block_timestamp.into(),
-                execution.output.result.into(),
-                execution.output.output.into(),
+                execution.output.result.clone().into(),
+                execution.output.output.clone().into(),
                 execution.output.gas_used.into(),
                 execution.output.deployed_contract_address.map_into(),
             ),
             logs: execution
                 .output
                 .logs
-                .into_iter()
+                .iter()
                 .enumerate()
-                .map(|(idx, log)| (log, item.mined_data.first_log_index + Index(idx as u64)).into())
+                .map(|(idx, log)| (log.clone(), item.mined_data.first_log_index + Index(idx as u64)).into())
                 .collect(),
             transaction_index: item.mined_data.index.into(),
         }

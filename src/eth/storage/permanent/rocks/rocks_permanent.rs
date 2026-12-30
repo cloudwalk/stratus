@@ -230,7 +230,7 @@ impl RocksPermanentStorage {
         })
     }
 
-    pub fn save_block(&self, block: Block, account_changes: State<Final>) -> anyhow::Result<(), StorageError> {
+    pub fn save_block(&self, block: &Block, account_changes: State<Final>) -> anyhow::Result<(), StorageError> {
         #[cfg(feature = "rocks_metrics")]
         {
             self.state.export_metrics().map_err(|err| StorageError::RocksError { err }).inspect_err(|e| {

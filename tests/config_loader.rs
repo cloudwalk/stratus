@@ -420,8 +420,8 @@ fn test_missing_genesis_file_warns() {
     let file = format!(
         "{FOLLOWER_FILE}\n{}",
         r#"
-        [storage.permanent.genesis]
-        path = "/nonexistent/genesis.json"
+        [storage.permanent]
+        genesis_path = "/nonexistent/genesis.json"
         "#
     );
     let config = load_with(&[], &file).unwrap();

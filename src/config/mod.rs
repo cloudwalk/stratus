@@ -300,23 +300,6 @@ impl FromStr for Environment {
     }
 }
 
-/// Genesis configuration
-#[derive(DebugAsJson, Clone, Parser, serde::Serialize)]
-#[cfg_attr(test, derive(Default))]
-pub struct GenesisFileConfig {
-    /// Path to the genesis.json file
-    #[arg(id = "storage.permanent.genesis.path", long = "genesis-path")]
-    #[serde(rename = "path")]
-    pub genesis_path: Option<String>,
-}
-
-impl GenesisFileConfig {
-    /// Returns the configured genesis path when the file does not exist.
-    pub fn missing_file(&self) -> Option<&str> {
-        self.genesis_path.as_deref().filter(|path| !std::path::Path::new(path).exists())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

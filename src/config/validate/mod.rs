@@ -85,9 +85,10 @@ impl Step {
         config
             .storage
             .perm_storage
-            .genesis_file
-            .missing_file()
-            .map(|path| format!("missing genesis file, the default genesis block will be used | path={path}"))
+            .genesis_path
+            .as_ref()
+            .filter(|path| !path.exists())
+            .map(|path| format!("missing genesis file, the default genesis block will be used | path={}", path.display()))
             .into_iter()
             .collect()
     }

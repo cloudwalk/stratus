@@ -34,7 +34,7 @@ pub fn reexecute_imported_transactions<'a>(
 ) -> impl Iterator<Item = Result<(), StratusError>> + 'a {
     storage.set_pending_header(block.number(), block.timestamp());
 
-    block.transactions.iter().map(|tx| {
+    block.transactions.values().map(|tx| {
         let tx_input: TransactionInput = (&tx.execution).into();
         executor.execute_local_transaction(tx_input, None)
     })
@@ -44,7 +44,7 @@ fn normalize_block(block: &mut Block, header: &BlockHeader) {
     block.header.bloom = header.bloom;
     block.header.hash = header.hash;
     block.header.parent_hash = header.parent_hash;
-    for tx in &mut block.transactions {
+    for tx in block.transactions.values_mut() {
         tx.mined_data.block_hash = header.hash;
     }
 }
