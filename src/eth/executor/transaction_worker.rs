@@ -49,7 +49,7 @@ impl TransactionWorker {
         let config = *config;
 
         let thread = spawn_thread(TASK_NAME, move || {
-            let mut evm = Evm::new(Arc::clone(&storage), &config);
+            let mut evm = Evm::new_keeping_state(Arc::clone(&storage), &config);
 
             loop {
                 let task = match task_rx.recv() {
@@ -63,9 +63,14 @@ impl TransactionWorker {
                         return;
                     }
                 };
+                #[cfg(feature = "dev")]
+                if matches!(task.kind, TransactionTaskKind::RecreateEvm) {
+                    evm = Evm::new_keeping_state(Arc::clone(&storage), &config);
+                    continue;
+                }
                 if let Err(StratusError::Executor(ExecutorError::Panic { err: panic_err })) = task.execute(&storage, &miner, &mut evm) {
                     tracing::error!(?panic_err, "executor panicked; recreating EVM");
-                    evm = Evm::new(Arc::clone(&storage), &config);
+                    evm = Evm::new_keeping_state(Arc::clone(&storage), &config);
                 }
             }
         });
@@ -88,6 +93,19 @@ impl TransactionWorker {
         }
     }
 
+    /// Queues the recreation of the EVM, which starts again from the state of the temporary storage. Transactions
+    /// sent afterwards execute with the new EVM.
+    ///
+    /// The dev endpoints that write state directly call it, since the EVM keeps the state of the last blocks.
+    #[cfg(feature = "dev")]
+    pub fn recreate_evm(&self) -> Result<(), StratusError> {
+        let task = TransactionTask {
+            span: Span::current(),
+            kind: TransactionTaskKind::RecreateEvm,
+        };
+        Ok(self.task_tx.send(Some(task))?)
+    }
+
     /// Executes and persists a local transaction, retrying state conflicts.
     #[timed(executor_local_transaction, labels(
         success = result.is_ok(),
@@ -106,52 +124,55 @@ impl TransactionWorker {
         result
     }
 
-    /// Executes a transaction until it reaches the max number of attempts.
+    /// Executes a transaction and saves it to the pending block.
+    ///
+    /// A pending block finished during the execution rejects the save, and the transaction executes once more with the
+    /// header of the next block.
     fn execute_local_transaction_attempts(
         storage: &StratusStorage,
         miner: &Miner,
         evm: &mut Evm,
         tx_input: TransactionInput,
         journal_record: Option<JournalRecord>,
-        max_attempts: usize,
     ) -> LocalTransactionResult {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-
-            let pending_header = storage.read_pending_block_header();
-            let evm_input = TransactionExecutionInput::create(&tx_input, pending_header);
-
-            let (evm_result, evm_metrics) = evm.execute(evm_input.clone())?;
-            let evm_result = TransactionExecutionOutput::try_from(evm_result)?;
-
-            let tx_execution = TransactionExecution::new(tx_input.transaction_info, tx_input.signature, evm_input, evm_result.outcome);
-
-            if let ExecutionResult::Reverted { reason } = &tx_execution.output.result {
-                tracing::info!(?reason, "local transaction execution reverted");
-                #[cfg(feature = "metrics")]
-                {
-                    let contract = codegen::contract_name(&tx_input.execution_info.to);
-                    let function = codegen::function_sig(&tx_input.execution_info.input);
-                    stratus_metrics::inc_executor_local_transaction_reverts(contract, function, reason.0.as_ref());
-                }
+        match Self::execute_local_transaction_attempt(storage, miner, evm, &tx_input, journal_record.as_ref()) {
+            Err(err @ StratusError::Storage(StorageError::EvmInputMismatch { .. } | StorageError::TooLate)) => {
+                tracing::warn!(%err, "failed to save execution, executing again.");
+                Self::execute_local_transaction_attempt(storage, miner, evm, &tx_input, journal_record.as_ref())
             }
+            result => result,
+        }
+    }
 
-            match miner.save_execution(tx_execution, evm_result.state, journal_record.as_ref()) {
-                Ok(_) => return Ok(evm_metrics),
-                Err(err) => match err {
-                    StratusError::Storage(StorageError::EvmInputMismatch { .. }) | StratusError::Storage(StorageError::TooLate) => {
-                        tracing::warn!(%err, "failed to save execution.");
-                        if attempt >= max_attempts {
-                            return Err(err);
-                        }
-                        continue;
-                    }
+    /// Executes a transaction with the header of the pending block and saves it to that block.
+    fn execute_local_transaction_attempt(
+        storage: &StratusStorage,
+        miner: &Miner,
+        evm: &mut Evm,
+        tx_input: &TransactionInput,
+        journal_record: Option<&JournalRecord>,
+    ) -> LocalTransactionResult {
+        let evm_input = TransactionExecutionInput::create(tx_input, storage.read_pending_block_header());
 
-                    _ => return Err(err),
-                },
+        let (evm_result, evm_metrics) = evm.execute_transaction(evm_input.clone())?;
+        let evm_result = TransactionExecutionOutput::try_from(evm_result)?;
+
+        let tx_execution = TransactionExecution::new(tx_input.transaction_info, tx_input.signature, evm_input, evm_result.outcome);
+
+        if let ExecutionResult::Reverted { reason } = &tx_execution.output.result {
+            tracing::info!(?reason, "local transaction execution reverted");
+            #[cfg(feature = "metrics")]
+            {
+                let contract = codegen::contract_name(&tx_input.execution_info.to);
+                let function = codegen::function_sig(&tx_input.execution_info.input);
+                stratus_metrics::inc_executor_local_transaction_reverts(contract, function, reason.0.as_ref());
             }
         }
+
+        miner.save_execution(tx_execution, evm_result.state.clone(), journal_record)?;
+        evm.keep_saved_state(evm_result.state);
+
+        Ok(evm_metrics)
     }
 }
 
@@ -183,12 +204,14 @@ impl TransactionTask {
                 response_tx,
             } => {
                 let start = stratus_metrics::now();
-                let result = TransactionWorker::execute_local_transaction_attempts(storage, miner, evm, *tx_input, journal_record, usize::MAX);
+                let result = TransactionWorker::execute_local_transaction_attempts(storage, miner, evm, *tx_input, journal_record);
                 let response = (start.elapsed(), result);
                 if let Err(e) = response_tx.send(response) {
                     tracing::error!(reason = ?e, "failed to send local transaction execution result");
                 }
             }
+            #[cfg(feature = "dev")]
+            TransactionTaskKind::RecreateEvm => unreachable!("the worker loop recreates the EVM"),
         }))
         .map_err(|err| {
             ExecutorError::Panic {
@@ -205,4 +228,6 @@ enum TransactionTaskKind {
         journal_record: Option<JournalRecord>,
         response_tx: oneshot::Sender<LocalTransactionResponse>,
     },
+    #[cfg(feature = "dev")]
+    RecreateEvm,
 }

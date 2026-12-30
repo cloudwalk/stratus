@@ -123,6 +123,13 @@ impl StratusStorage {
         self.temp.read_pending_block_header()
     }
 
+    /// Hash of the block the pending block `number` is built on. `None` when another block is pending.
+    ///
+    /// Waits for the hash while that block is being finished.
+    pub fn read_pending_parent_hash(&self, number: BlockNumber) -> Option<Hash> {
+        self.temp.read_pending_parent_hash(number)
+    }
+
     pub fn read_mined_block_number(&self) -> BlockNumber {
         self.perm.read_mined_block_number()
     }
@@ -235,6 +242,12 @@ impl StratusStorage {
         #[cfg(feature = "tracing")]
         let _span = tracing::debug_span!("storage::read_slot", %address, %index).entered();
         self.read::<Slot>((address, index), target_state)
+    }
+
+    /// Number of the pending block, followed by the state of the pending block and the state of the latest block,
+    /// which the permanent storage may still be saving.
+    pub fn read_pending_and_latest_state(&self) -> (BlockNumber, State<Complete>, State<Complete>) {
+        self.temp.read_pending_and_latest_state()
     }
 
     // -------------------------------------------------------------------------

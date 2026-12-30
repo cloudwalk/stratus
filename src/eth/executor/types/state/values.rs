@@ -269,9 +269,14 @@ impl From<revm_state::Account> for AccountChanges<Complete> {
         Self {
             nonce: CompleteValue::from_diff(original.nonce.into(), changed.nonce.into()),
             balance: CompleteValue::from_diff(original.balance.into(), changed.balance.into()),
-            bytecode: CompleteValue::from_diff(original.code.take(), changed.code),
+            bytecode: CompleteValue::from_diff(non_empty_code(original.code.take()), non_empty_code(changed.code)),
         }
     }
+}
+
+/// revm gives an empty bytecode to the accounts without code it loads. They are stored without bytecode.
+fn non_empty_code(code: Option<RevmBytecode>) -> Option<RevmBytecode> {
+    code.filter(|code| !code.is_empty())
 }
 
 impl<S: Stage> std::fmt::Debug for AccountChanges<S> {

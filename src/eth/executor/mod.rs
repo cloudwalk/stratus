@@ -91,6 +91,12 @@ impl Executor {
         tracing::info!("executor shut down");
     }
 
+    /// Makes transactions read state written directly to the storage by a dev endpoint.
+    #[cfg(feature = "dev")]
+    pub fn reload_state(&self) -> Result<(), StratusError> {
+        self.transaction_worker.recreate_evm()
+    }
+
     /// Returns an error on shutdown.
     fn acquire_warmup(&self) -> Result<WarmupPermit, StratusError> {
         metrics::inc_executor_local_transaction_semaphore_waiting(1);

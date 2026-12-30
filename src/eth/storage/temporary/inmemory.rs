@@ -79,6 +79,11 @@ impl InMemoryTemporaryStorage {
         pending_block.block.header
     }
 
+    pub fn read_pending_parent_hash(&self, number: BlockNumber) -> Option<Hash> {
+        let pending_block = self.pending_block.read();
+        (pending_block.block.header.number == number).then_some(pending_block.block.parent_hash)
+    }
+
     pub fn set_pending_header(&self, number: BlockNumber, timestamp: UnixTime) {
         let mut pending_block = self.pending_block.write();
         pending_block.block.header.number = number;
@@ -187,6 +192,12 @@ impl InMemoryTemporaryStorage {
                 .get(&address)
                 .map(|account| account.clone().to_account(address)),
         }
+    }
+
+    pub fn read_pending_and_latest_state(&self) -> (BlockNumber, State<Complete>, State<Complete>) {
+        let pending = self.pending_block.read();
+        let latest = self.latest_block.read();
+        (pending.block.header.number, pending.state.clone(), latest.state.clone())
     }
 
     pub fn read_slot(&self, address: Address, index: SlotIndex) -> Option<Slot> {

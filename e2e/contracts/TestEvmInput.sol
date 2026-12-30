@@ -8,10 +8,9 @@ contract TestEvmInput {
     // Define the event for logging
     event ComputationStarted(uint256 blockNumber, bool isSlow);
 
-    function heavyComputation() public {
-    // Emit event with current block number
-        // Check if this is the first execution
-        if (block.number < 5000) {
+    /// Runs a time-consuming loop when executed up to `slowUntilBlock`, and returns right away in later blocks.
+    function heavyComputation(uint256 slowUntilBlock) public {
+        if (block.number <= slowUntilBlock) {
             emit ComputationStarted(block.number, true);
 
             // Perform a time-consuming loop

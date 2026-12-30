@@ -30,6 +30,7 @@ use util::enhance_trace_with_decoded_errors;
 use crate::eth::executor::ExecutionMetrics;
 use crate::eth::executor::ExecutionResult;
 use crate::eth::executor::ExecutorConfig;
+use crate::eth::executor::State;
 use crate::eth::executor::TransactionExecution;
 use crate::eth::executor::TransactionExecutionInput;
 use crate::eth::executor::config::EvmConfig;
@@ -38,6 +39,7 @@ use crate::eth::executor::evm::types::InspectorInput;
 use crate::eth::executor::evm::util::EvmExt;
 use crate::eth::executor::evm::util::apply_input_profile;
 use crate::eth::executor::evm::util::create_evm;
+use crate::eth::executor::types::state::Complete;
 use crate::eth::rpc::BlockFilter;
 use crate::eth::storage::StorageError;
 use crate::eth::storage::StratusStorage;
@@ -58,14 +60,34 @@ pub struct Evm {
 impl Evm {
     /// Creates a new instance of the Evm.
     pub fn new(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
+        Self::with_session(RevmSession::new(storage), config)
+    }
+
+    /// Creates the Evm of the transaction executor, which keeps the pending state between transactions.
+    pub fn new_keeping_state(storage: Arc<StratusStorage>, config: &ExecutorConfig) -> Self {
+        Self::with_session(RevmSession::new_keeping_state(storage), config)
+    }
+
+    fn with_session(session: RevmSession, config: &ExecutorConfig) -> Self {
         tracing::info!(?config, "creating revm");
 
         let chain_id = config.executor_chain_id;
 
         Self {
-            evm: create_evm(chain_id, config.evm.spec, RevmSession::new(storage)),
+            evm: create_evm(chain_id, config.evm.spec, session),
             evm_config: config.evm,
         }
+    }
+
+    /// Executes a transaction of the pending block, reading the kept pending state.
+    pub fn execute_transaction(&mut self, input: TransactionExecutionInput) -> Result<(RevmResultAndState, ExecutionMetrics), StratusError> {
+        self.evm.journaled_state.database.begin_transaction(input.block_number);
+        self.execute(input)
+    }
+
+    /// Keeps the state of a transaction saved to the pending block.
+    pub fn keep_saved_state(&mut self, state: State<Complete>) {
+        self.evm.journaled_state.database.keep_saved_state(state);
     }
 
     /// Execute a transaction that deploys a contract or call a contract function.

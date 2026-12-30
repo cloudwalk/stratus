@@ -419,6 +419,7 @@ pub(crate) fn evm_mine(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions)
 #[cfg(feature = "dev")]
 pub(crate) fn stratus_clear_cache(_params: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) -> Result<JsonValue, StratusError> {
     ctx.server.storage.clear_cache();
+    ctx.server.executor.reload_state()?;
     Ok(to_json_value(true))
 }
 
@@ -467,6 +468,7 @@ pub(crate) fn stratus_reset(_: Params<'_>, ctx: Arc<RpcContext>, _: Extensions) 
     // permanently desync the pending and mined block numbers
     let _mining_locks = ctx.server.miner.lock_state_for_reset();
     ctx.server.storage.reset_to_genesis()?;
+    ctx.server.executor.reload_state()?;
     Ok(to_json_value(true))
 }
 
@@ -479,6 +481,7 @@ pub(crate) fn stratus_set_storage_at(params: Params<'_>, ctx: Arc<RpcContext>, _
     tracing::info!(%address, %index, %value, "setting storage at address and index");
 
     ctx.server.storage.set_storage_at(address, index, value)?;
+    ctx.server.executor.reload_state()?;
 
     Ok(to_json_value(true))
 }
@@ -491,6 +494,7 @@ pub(crate) fn stratus_set_nonce(params: Params<'_>, ctx: Arc<RpcContext>, _: Ext
     tracing::info!(%address, %nonce, "setting nonce for address");
 
     ctx.server.storage.set_nonce(address, nonce)?;
+    ctx.server.executor.reload_state()?;
 
     Ok(to_json_value(true))
 }
@@ -503,6 +507,7 @@ pub(crate) fn stratus_set_balance(params: Params<'_>, ctx: Arc<RpcContext>, _: E
     tracing::info!(%address, %balance, "setting balance for address");
 
     ctx.server.storage.set_balance(address, balance)?;
+    ctx.server.executor.reload_state()?;
 
     Ok(to_json_value(true))
 }
@@ -515,6 +520,7 @@ pub(crate) fn stratus_set_code(params: Params<'_>, ctx: Arc<RpcContext>, _: Exte
     tracing::info!(%address, code_size = %code.0.len(), "setting code for address");
 
     ctx.server.storage.set_code(address, code)?;
+    ctx.server.executor.reload_state()?;
 
     Ok(to_json_value(true))
 }
