@@ -81,8 +81,8 @@ chain_id = 2008
 # reject_not_contract = true
 
 [executor.evm]
-# EVM hardfork spec, e.g. Prague, Cancun, Shanghai.
-# spec = "Prague"
+# EVM hardfork spec, e.g. Osaka, Prague, Cancun, Shanghai.
+# spec = "Osaka"
 # Maximum gas limit applied when executing a transaction.
 # transaction_max_gas_limit = 100000000
 # Maximum gas limit applied when executing a call (eth_call and eth_estimateGas).
